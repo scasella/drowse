@@ -16,9 +16,9 @@ injection; `geometry.whitener` and `units.catalog` are type-only).
 | `jlens.py` | `JacobianLens`, readout math, token-atom resolution, errors, fit defaults (`SKIP_FIRST_POSITIONS` 16, seq_len 128, `dim_batch` 256, `CHECKPOINT_SECONDS` 600) |
 | `depth.py` | `LensBand`, `kind_weights`, `s_weights`: wrappers over drowse-core's `reads::lens`. Torch-free |
 | `read.py` | `plan_reads`/`PendingReads`, `read_vectors`, `output_transport`, `LensRead`/`FamilyRead`, `ReadOf` |
-| `footprint.py`, `token_counts.py` | the S read: `token_mask`, `TokenEmbeddings`, footprint z; the model's corpus token counts |
+| `footprint.py`, `token_counts.py` | the S read: `token_mask`, `TokenEmbeddings` (delegating embedding stats and `footprint_z` to `rslens.units`); the model's corpus token counts |
 | `decompose.py` | `TokensOut`, `TokensIn`, `NeuronWrites`, `sparse_decompose` |
-| `relp.py`, `transport.py`, `fit.py` | the estimator: `RELP_RULES`; per-document block maps; `fit_lens`, `LensSums`. No runtime path imports them |
+| `transport.py`, `fit.py` | the estimator: thin wrappers over `relp.layers` and `rslens.transport` (`RELP_RULES` comes from `relp.rules`); `fit_lens`, `LensSums`. No runtime path imports them |
 | `corpus.py` | pinned Hub corpora streamed in a spawned worker, `read_corpus_file` (`sae train` uses it too) |
 | `lifecycle.py` | `plan_lens_fit` (pure), `LensFitter`, `prove_lens_fit_noop`, `LensReplaceRefused` |
 | `store.py` | format-v7 local artifacts, `LensProvenance`, `lens_estimator_policy`, `lens_identity` |
@@ -209,19 +209,23 @@ matched the lens to the model).
   `d_model` and every held site's layer range (a model loaded without a Hub
   commit never matches one).
 
-## Estimator (`transport.py`, `fit.py`, `relp.py`)
+## Estimator (`transport.py`, `fit.py`)
 
-One estimator, transport (ported from neuron-lens, generalized over
-`model.blocks.BlockSpec`), fits every kind at either or both sites with no
+One estimator, transport (delegated to `relp.layers` and `rslens.transport` via
+`to_relp_stack_spec`), fits every kind at either or both sites with no
 per-family code and no autograd (the autograd estimator is the test oracle,
-`tests/support/lens_oracle.py`). `linearize` runs the primal once per document
-and keeps each block's map; `jvp`/`vjp` move tangents up or cotangents down one
-block, returning both sites. The final norm and softcap belong to the readout.
+`tests/support/lens_oracle.py`, backed by `relp.rules.relp_rules`). `linearize`
+runs the primal in IEEE fp32 (`no_tf32`) once per document and keeps each
+block's `relp.layers.Layer` map; `jvp`/`vjp` come directly from `relp.layers`,
+and per-document sweeps run through `rslens.transport` (`r_lens_doc` /
+`s_lens_doc`). The final norm and softcap belong to the readout.
 
-- **RelP rules** (R, S; arXiv:2508.21258; forwards unchanged): residual
-  RMSNorms (sandwich norms included) hold `rsqrt` constant; `act(g) = g·φ(g)`
-  linearizes as `φ(g)·dg`; `act(gate)·up` passes β = 0.5 per factor. Norms
-  inside attention, softmax, RoPE and the softcap stay true.
+- **RelP rules** (`relp.rules.RELP_RULES` for R and S; arXiv:2508.21258;
+  forwards unchanged): residual RMSNorms (sandwich norms included) hold `rsqrt`
+  constant; `act(g) = g·φ(g)` linearizes as `φ(g)·dg`; `act(gate)·up` passes
+  β = 0.5 per factor; un-normed attention scores read their input norm's true
+  derivative (`scores_norm: True`). Norms inside attention, softmax, RoPE and
+  the softcap stay true.
 - **Cost.** Output kinds pull `dim_batch` basis cotangents down from the last
   block, input kinds push tangents up from `embed(ids)·scale`; one sweep covers
   every layer and both sites, so a document is one primal plus

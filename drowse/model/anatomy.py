@@ -59,6 +59,9 @@ from typing import Any, Literal, cast
 
 import torch
 import torch.nn as nn
+from relp.adapters import block_to_spec, module as _child, parts as relp_parts, proj_weight
+from relp.rules import gate_in_q as _gate_in_q, is_centred as _is_centred, is_gated as _is_gated, norm_eps as _norm_eps
+from relp.spec import BlockSpec as RelpBlockSpec
 
 from drowse.errors import UnsupportedBlockError
 from drowse.model.arch import get_layers
@@ -66,26 +69,13 @@ from drowse.model.arch import get_layers
 MixerKind = Literal["attention", "deltanet"]
 
 
-def _conv1d() -> type | None:
-    try:
-        from transformers.pytorch_utils import Conv1D
-    except ImportError:  # pragma: no cover - transformers always has it
-        return None
-    return Conv1D
-
-
-_CONV1D = _conv1d()
-
-
 def _is_conv1d(module: Any) -> bool:
-    return _CONV1D is not None and isinstance(module, _CONV1D)
-
-
-def proj_weight(module: nn.Module) -> torch.Tensor:
-    """A projection's weight as ``[out, in]``: an ``nn.Linear``'s own, a
-    ``Conv1D``'s transposed (a view, no copy)."""
-    weight = cast(torch.Tensor, module.weight)
-    return weight.T if _is_conv1d(module) else weight
+    return (
+        type(module).__name__ == "Conv1D"
+        and hasattr(module, "nf")
+        and isinstance(getattr(module, "weight", None), torch.Tensor)
+        and module.weight.ndim == 2
+    )
 
 
 def proj_in(module: nn.Module) -> int:
@@ -121,8 +111,7 @@ class Norm:
 
     @property
     def eps(self) -> float:
-        eps = getattr(self.module, "variance_epsilon", getattr(self.module, "eps", 1e-6))
-        return float(eps)
+        return _norm_eps(self.module)
 
     def rscale(self, x: torch.Tensor) -> torch.Tensor:
         """``rsqrt`` of the norm's denominator at each row of ``x`` (fp32,
@@ -280,6 +269,10 @@ class LayerAnatomy:
         """The per-layer residual multiplier (1.0 when the layer has none)."""
         return 1.0 if self.scalar is None else float(self.scalar.detach().reshape(()))
 
+    def to_block_spec(self) -> RelpBlockSpec:
+        """Pure-tensor :class:`relp.BlockSpec` view of this layer's weights."""
+        return block_to_spec(self.module, self.layer)
+
 
 @dataclass(frozen=True, eq=False)
 class Anatomy:
@@ -365,21 +358,13 @@ def layer_anatomy(block: nn.Module, index: int, d_model: int) -> LayerAnatomy:
     return found
 
 
-def _child(module: nn.Module, path: str) -> Any:
-    for name in path.split("."):
-        module = getattr(module, name, None)  # type: ignore[assignment]
-        if module is None:
-            return None
-    return module
-
-
 def _norm(module: Any, dim: int, where: str, layer: int | None) -> Norm | None:
     if module is None:
         return None
-    if isinstance(module, nn.LayerNorm):
+    if _is_centred(module):
         return Norm(
             module=module, dim=dim, centred=True, offset=0.0,
-            weighted=module.weight is not None,
+            weighted=getattr(module, "weight", None) is not None,
         )
     from drowse.model.blocks import _norm_spec
 
@@ -390,24 +375,13 @@ def _norm(module: Any, dim: int, where: str, layer: int | None) -> Norm | None:
 
 
 def _layer(index: int, block: nn.Module, d_model: int) -> LayerAnatomy:
-    has = lambda path: _child(block, path) is not None  # noqa: E731
-    pre_ffn = next((n for n in ("pre_feedforward_layernorm", "ffn_layernorm") if has(n)), None)
-    names: tuple[str | None, str | None, str | None, str | None]
-    if pre_ffn is not None:
-        names = ("input_layernorm", "post_attention_layernorm", pre_ffn, "post_feedforward_layernorm")
-    elif has("ln_1"):  # GPT-2's pre-norm
-        names = ("ln_1", None, "ln_2", None)
-    elif not has("input_layernorm"):
-        names = (None, "post_attention_layernorm", None, "post_feedforward_layernorm")
-    else:
-        names = ("input_layernorm", None, "post_attention_layernorm", None)
+    p = relp_parts(block)
     where = ("mixer input norm", "mixer output norm", "MLP input norm", "MLP output norm")
     n1, post1, n2, post2 = (
         None if name is None else _norm(_child(block, name), d_model, w, index)
-        for name, w in zip(names, where, strict=True)
+        for name, w in zip((p.n1, p.post1, p.n2, p.post2), where, strict=True)
     )
-    mixer_name = next((m for m in ("linear_attn", "self_attn", "attention", "attn") if has(m)), None)
-    if mixer_name is None:
+    if p.mixer is None:
         raise UnsupportedBlockError(
             "layer has no attention or Gated DeltaNet mixer ('self_attn', "
             "'linear_attn', 'attention', 'attn')",
@@ -416,7 +390,7 @@ def _layer(index: int, block: nn.Module, d_model: int) -> LayerAnatomy:
     mlp_module = _child(block, "mlp")
     if not isinstance(mlp_module, nn.Module):
         raise UnsupportedBlockError("layer has no 'mlp'", layer=index)
-    scalar = getattr(block, "layer_scalar", None)
+    scalar = _child(block, p.scalar)
     return LayerAnatomy(
         layer=index,
         module=block,
@@ -424,10 +398,10 @@ def _layer(index: int, block: nn.Module, d_model: int) -> LayerAnatomy:
         mixer_out_norm=post1,
         mlp_in_norm=n2,
         mlp_out_norm=post2,
-        mixer=_mixer(index, _child(block, mixer_name), mixer_name, d_model),
+        mixer=_mixer(index, _child(block, p.mixer), p.mixer, p.out, p.deltanet),
         mlp=_mlp(index, mlp_module, d_model),
         scalar=scalar if isinstance(scalar, torch.Tensor) and scalar.numel() == 1 else None,
-        parallel=bool(getattr(block, "use_parallel_residual", False)),
+        parallel=p.parallel,
     )
 
 
@@ -454,14 +428,12 @@ def _projection(module: Any, what: str, layer: int) -> nn.Module:
     return module
 
 
-def _mixer(index: int, mix: nn.Module, name: str, d_model: int) -> Mixer:
-    out_name = next(
-        (p for p in ("o_proj", "out_proj", "dense", "c_proj") if _child(mix, p) is not None), None,
-    )
-    if out_name is None:
+def _mixer(index: int, mix: nn.Module, name: str, out_path: str | None, deltanet: bool) -> Mixer:
+    if out_path is None:
         raise UnsupportedBlockError(f"'{name}' has no output projection", layer=index)
+    out_name = out_path.partition(".")[2]
     out = _projection(_child(mix, out_name), f"{name}.{out_name}", index)
-    if name == "linear_attn":
+    if deltanet:
         n_v = int(getattr(mix, "num_v_heads"))
         n_k = int(getattr(mix, "num_k_heads"))
         dv = int(getattr(mix, "head_v_dim"))
@@ -502,8 +474,7 @@ def _mixer(index: int, mix: nn.Module, name: str, d_model: int) -> Mixer:
         )
     q = _linear(_child(mix, "q_proj"), f"{name}.q_proj", index)
     k = _linear(_child(mix, "k_proj"), f"{name}.k_proj", index)
-    gate_in_q = q.out_features == 2 * heads * hd
-    own_gate = _child(mix, "attn_gate") is not None
+    gate_in_q = _gate_in_q(mix)
     if not gate_in_q and q.out_features != heads * hd:
         raise UnsupportedBlockError(
             f"q projection has {q.out_features} rows for {heads} heads of {hd}",
@@ -512,7 +483,7 @@ def _mixer(index: int, mix: nn.Module, name: str, d_model: int) -> Mixer:
     return Mixer(
         module=mix, kind="attention", out=out, n_heads=heads, head_dim=hd,
         n_kv_heads=max(1, k.out_features // hd), key_dim=hd,
-        gated=gate_in_q or own_gate, gate_in_q=gate_in_q,
+        gated=_is_gated(mix), gate_in_q=gate_in_q,
     )
 
 

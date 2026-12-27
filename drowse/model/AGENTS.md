@@ -17,9 +17,9 @@ package supplies the mechanisms.
 | `fingerprint.py` | source and loaded-model identities, `resolve_model_revision` |
 | `arch.py` | `get_layers`, `TESTED_ARCHS`, `text_extractable`, `config_model_shape` |
 | `readout.py` | final residual to logits (`LogitReadout`, `get_unembedding`, `get_final_norm`) |
-| `blocks.py` | `BlockSpec`/`ModelSpec`: dense decoder blocks described for transport and unit reads; `model_spec`, `block_specs`, `verify_model_spec`, reference `block_forward` |
-| `anatomy.py` | `Anatomy`/`LayerAnatomy`: every decoder layer's parts for units and residual capture (norm layout, mixer and its output projection, dense or sparse MLP, the mid point), for every family neuron-lens catalogs; `model_anatomy` |
-| `units.py` | every unit kind's directions from a `LayerAnatomy` (neuron writes and pole reads, head writes, OV neuron writes and value/gate rows, QK neuron key/query rows), and a dense head's read rows from a `BlockSpec` (fp32, CPU) |
+| `blocks.py` | `BlockSpec`/`ModelSpec`: dense decoder blocks described for transport and unit reads; `model_spec`, `block_specs`, `verify_model_spec`, `to_relp_stack_spec`, reference `block_forward` (activation math and `1 + w` norm offset probing delegate to `relp`) |
+| `anatomy.py` | `Anatomy`/`LayerAnatomy`: every decoder layer's parts for units and residual capture (layer discovery, `proj_weight`, gate detection and `BlockSpec` conversion delegate to `relp.adapters` / `relp.rules`), for every family neuron-lens catalogs; `model_anatomy` |
+| `units.py` | every unit kind's directions from a `LayerAnatomy` and dense head read rows from a `BlockSpec` (fp32, CPU), delegating weight extraction to `rslens.units` over `relp.BlockSpec` |
 | `layers.py` | the one layer-selector parser, formatter and resolvers, and `workspace_layer_indices` (drowse-core's `layers` module underneath) |
 | `tokens.py` | `special_token_ids`, `last_content_index` |
 | `chat.py` | `ChatTraits`: per-session chat facts and render cache |

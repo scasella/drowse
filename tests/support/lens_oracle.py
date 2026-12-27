@@ -1,12 +1,8 @@
 """The autograd lens oracle: every kind and site by brute-force autograd.
 
-The transport estimator (:mod:`drowse.lens.transport`) writes each block's
-lens map out by hand from its :class:`~drowse.model.blocks.BlockSpec`.  This
-module computes the same per-document estimates the slow, independent way:
-autograd through the model's own ``transformers`` modules, with the RelP
-rules (R, S) applied as derivative patches on those modules
-(:func:`relp_backward_rules`, drowse's estimator before transport).  The two
-share nothing but the definition of the lens:
+Computes per-document lens estimates by autograd through the model's own
+``transformers`` modules, applying :func:`relp.rules.relp_rules` for RelP
+kinds (R, S) and plain autograd for standard kinds (J, K):
 
 - output kinds: ``J_L[r] = mean_{t∈V} Σ_{t'∈V} ∂h_final(t')[r] / ∂h_L(t)``,
   read through a zero perturbation added to the site;
@@ -22,147 +18,19 @@ oracle also runs on a real model for a handful of layers.
 
 from __future__ import annotations
 
-import math
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
-from types import MethodType
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from typing import Any, cast
 
 import torch
+from relp.rules import relp_rules
 from torch import nn
 
 from drowse.lens.key import LensKey
-from drowse.lens.relp import HALF_RULE_BETA
 from drowse.model.blocks import model_spec
 
-__all__ = ["RelpOracleError", "oracle_estimate", "oracle_lens", "relp_backward_rules"]
+__all__ = ["oracle_estimate", "oracle_lens"]
 
-
-class RelpOracleError(RuntimeError):
-    """A module the oracle's RelP patches cannot reproduce."""
-
-
-# -- RelP as derivative patches ------------------------------------------------------
-
-_VERIFY_RTOL = 1e-2
-_VERIFY_ATOL = 1e-2
-
-
-class _DetachedFactorProduct(torch.autograd.Function):
-    """Return ``value`` untouched; backpropagate ``grad · factor`` to ``x``."""
-
-    @staticmethod
-    def forward(ctx: Any, x: torch.Tensor, value: torch.Tensor, factor: torch.Tensor) -> torch.Tensor:
-        del x
-        ctx.save_for_backward(factor)
-        return value.view_as(value)
-
-    @staticmethod
-    def backward(ctx: Any, *grad_outputs: torch.Tensor) -> tuple[torch.Tensor, None, None]:
-        (grad,) = grad_outputs
-        (factor,) = ctx.saved_tensors
-        work = torch.promote_types(grad.dtype, torch.float32)
-        return (grad.to(work) * factor.to(work)).to(grad.dtype), None, None
-
-
-class _HalfProduct(torch.autograd.Function):
-    """Forward ``a · b`` exactly; backward halves each factor (β = 0.5)."""
-
-    @staticmethod
-    def forward(ctx: Any, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-        ctx.save_for_backward(a, b)
-        return a * b
-
-    @staticmethod
-    def backward(ctx: Any, *grad_outputs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        (grad,) = grad_outputs
-        a, b = ctx.saved_tensors
-        return HALF_RULE_BETA * (grad * b), HALF_RULE_BETA * (grad * a)
-
-
-def _norm_factor(module: nn.Module, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-    """The LN rule's diagonal ``(offset + w)·rsqrt(mean(x²)+eps)``, offset found
-    by reconstructing the module's own output."""
-    eps = getattr(module, "variance_epsilon", getattr(module, "eps", None))
-    weight = getattr(module, "weight", None)
-    if not isinstance(eps, float) or not isinstance(weight, torch.Tensor):
-        raise RelpOracleError(f"{type(module).__name__} exposes no eps/weight")
-    work = torch.promote_types(x.dtype, torch.float32)
-    xf = x.detach().to(work)
-    scale = torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)
-    wf = weight.detach().to(work)
-    yf = y.detach().to(work)
-    matches = [
-        offset for offset in (0.0, 1.0)
-        if torch.allclose(xf * ((offset + wf) * scale), yf, rtol=_VERIFY_RTOL, atol=_VERIFY_ATOL)
-    ]
-    if len(matches) != 1:
-        raise RelpOracleError(f"{type(module).__name__} is not a plain or 1+w RMSNorm")
-    return (matches[0] + wf) * scale
-
-
-def _act_factor(act: Any, x: torch.Tensor) -> torch.Tensor:
-    xf = x.detach().to(torch.promote_types(x.dtype, torch.float32))
-    name = type(act).__name__.casefold().replace("activation", "")
-    if "silu" in name or "swish" in name:
-        return torch.sigmoid(xf)
-    if "gelu" in name and ("tanh" in name or getattr(act, "approximate", None) == "tanh"):
-        return 0.5 * (1.0 + torch.tanh(math.sqrt(2.0 / math.pi) * (xf + 0.044715 * xf.pow(3))))
-    raise RelpOracleError(f"no identity-rule factor for {type(act).__name__}")
-
-
-def _relp_norm_forward(self: nn.Module, x: torch.Tensor) -> torch.Tensor:
-    with torch.no_grad():
-        y = type(self).forward(self, x.detach())
-    return cast(torch.Tensor, _DetachedFactorProduct.apply(x, y, _norm_factor(self, x, y)))
-
-
-def _relp_mlp_forward(self: nn.Module, x: torch.Tensor) -> torch.Tensor:
-    gate_proj = cast(nn.Module, getattr(self, "gate_proj"))
-    up_proj = cast(nn.Module, getattr(self, "up_proj"))
-    down_proj = cast(nn.Module, getattr(self, "down_proj"))
-    act_fn = cast(Callable[[torch.Tensor], torch.Tensor], getattr(self, "act_fn"))
-    gate_pre = cast(torch.Tensor, gate_proj(x))
-    act_value = act_fn(gate_pre.detach())
-    gate = cast(torch.Tensor, _DetachedFactorProduct.apply(
-        gate_pre, act_value, _act_factor(act_fn, gate_pre),
-    ))
-    up = cast(torch.Tensor, up_proj(x))
-    result = cast(torch.Tensor, down_proj(_HalfProduct.apply(gate, up)))
-    with torch.no_grad():
-        expected = type(self).forward(self, x.detach())
-    if not torch.allclose(result.detach(), expected, rtol=1e-6, atol=1e-8):
-        raise RelpOracleError(f"{type(self).__name__} is not the canonical gated MLP")
-    return result
-
-
-@contextmanager
-def relp_backward_rules(layer_modules: Sequence[nn.Module]) -> Iterator[None]:
-    """Patch every block's residual RMSNorms (direct children) and gated MLP
-    so autograd takes the RelP derivative; forwards are unchanged."""
-    patched: list[nn.Module] = []
-
-    def patch(module: nn.Module, fn: Any) -> None:
-        if "forward" in module.__dict__:
-            raise RelpOracleError(f"{type(module).__name__} has an instance-level forward")
-        patched.append(module)
-        object.__setattr__(module, "forward", MethodType(fn, module))
-
-    try:
-        for layer in layer_modules:
-            for _name, child in layer.named_children():
-                if "rmsnorm" in type(child).__name__.casefold():
-                    patch(child, _relp_norm_forward)
-                elif all(hasattr(child, a) for a in ("gate_proj", "up_proj", "down_proj", "act_fn")):
-                    patch(child, _relp_mlp_forward)
-        yield
-    finally:
-        for module in reversed(patched):
-            if "forward" in module.__dict__:
-                object.__delattr__(module, "forward")
-
-
-# -- the brute-force estimate --------------------------------------------------------
 
 def _first(output: Any) -> torch.Tensor:
     return output[0] if isinstance(output, tuple) else output
@@ -221,7 +89,7 @@ def oracle_estimate(
     }
     with ExitStack() as stack, torch.enable_grad():
         if key.relp:
-            stack.enter_context(relp_backward_rules(blocks))
+            stack.enter_context(relp_rules(model, rules="relp"))
         for start in range(0, d, batch):
             rows = list(range(start, min(start + batch, d)))
             b = len(rows)

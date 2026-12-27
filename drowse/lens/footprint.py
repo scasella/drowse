@@ -76,13 +76,11 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import torch
+from rslens.units import EmbeddingStats, footprint_z
 
 #: Rows per chunk when a pass runs over the vocabulary (an fp32 ``[chunk, d]``
 #: block of the embedding).
 VOCAB_CHUNK = 8192
-#: The smallest score variance a z divides by: a zero read (``u = 0``) gives
-#: ``z = 0`` everywhere rather than NaN.
-_MIN_VARIANCE = 1e-30
 REPLACEMENT_CHARACTER = "�"
 #: A sentencepiece byte-fallback piece as the vocabulary spells it.
 _BYTE_PIECE = re.compile(r"<0x[0-9A-Fa-f]{2}>")
@@ -211,26 +209,30 @@ class TokenEmbeddings:
         *, chunk: int = VOCAB_CHUNK, counts: TokenCounts | None = None,
     ) -> "TokenEmbeddings":
         """Mean and covariance of ``scale · W[keep]`` in fp32, two chunked
-        passes; ``counts`` (what ``keep`` was built with) names the mask."""
-        device = weight.device
-        keep = keep.to(device=device, dtype=torch.bool)
-        n_kept = int(keep.sum())
-        if n_kept < 2:
-            raise ValueError("the token mask keeps fewer than two tokens")
-        d = int(weight.shape[1])
-        total = torch.zeros(d, dtype=torch.float32, device=device)
-        for start in range(0, int(weight.shape[0]), chunk):
-            rows = weight[start:start + chunk].detach().to(torch.float32)
-            total += rows[keep[start:start + chunk]].sum(dim=0)
-        mean = total * (float(scale) / n_kept)
-        cov = torch.zeros(d, d, dtype=torch.float32, device=device)
-        for start in range(0, int(weight.shape[0]), chunk):
-            rows = weight[start:start + chunk].detach().to(torch.float32)
-            centred = rows[keep[start:start + chunk]] * float(scale) - mean
-            cov += centred.T @ centred
-        cov /= n_kept
+        passes via :class:`rslens.units.EmbeddingStats`; ``counts`` (what
+        ``keep`` was built with) names the mask."""
+        stats = EmbeddingStats.build(weight, keep=keep, scale=float(scale), chunk=chunk)
         source, detail = mask_detail(counts)
-        return cls(weight, float(scale), keep, mean, cov, n_kept, source, detail)
+        return cls(
+            stats.weight,
+            stats.scale,
+            stats.keep,
+            stats.mean.to(torch.float32),
+            stats.cov.to(torch.float32),
+            stats.n_kept,
+            source,
+            detail,
+        )
+
+    def _stats(self) -> EmbeddingStats:
+        return EmbeddingStats(
+            weight=self.weight,
+            scale=self.scale,
+            keep=self.keep,
+            mean=self.mean,
+            cov=self.cov,
+            n_kept=self.n_kept,
+        )
 
     @property
     def device(self) -> torch.device:
@@ -273,13 +275,12 @@ class TokenEmbeddings:
     def z(self, covectors: torch.Tensor) -> torch.Tensor:
         """Footprint z of every token, ``[n, V]``: the scores over their std."""
         u = covectors.to(device=self.device, dtype=torch.float32).reshape(-1, self.d_emb)
-        return self.scores(u) / self.variance(u).clamp_min(_MIN_VARIANCE).sqrt()[:, None]
+        return footprint_z(u, self._stats(), chunk=VOCAB_CHUNK).to(torch.float32)
 
     def z_of(self, covectors: torch.Tensor, token_ids: torch.Tensor) -> torch.Tensor:
         """Footprint z of selected tokens only, ``[n, k]``, in ``O(d²)`` per row."""
         u = covectors.to(device=self.device, dtype=torch.float32).reshape(-1, self.d_emb)
-        rows = self.centred(token_ids)                               # [k, d]
-        return (u @ rows.T) / self.variance(u).clamp_min(_MIN_VARIANCE).sqrt()[:, None]
+        return footprint_z(u, self._stats(), token_ids=token_ids).to(torch.float32)
 
 
 def pullback_rows(matrices: torch.Tensor, residuals: torch.Tensor) -> torch.Tensor:

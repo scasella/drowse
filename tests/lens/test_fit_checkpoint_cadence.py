@@ -85,15 +85,15 @@ def test_a_graceful_stop_finishes_the_document_in_flight_and_resumes_exactly(
     model = frozen_toy()
     full = fit_lens(model, _TOK, _DOCS, kind="R", dim_batch=2)
     stop = threading.Event()
-    real_commit = fit_module._commit
+    real_commit = fit_module._commit_doc
 
     def commit(sums: LensSums, *args: Any, **kwargs: Any) -> None:
-        # The stop arrives during the second document's first pass.
+        # The stop arrives during the second document.
         if sums.n_prompts == 1:
             stop.set()
         real_commit(sums, *args, **kwargs)
 
-    monkeypatch.setattr(fit_module, "_commit", commit)
+    monkeypatch.setattr(fit_module, "_commit_doc", commit)
     saved: list[LensSums] = []
     with pytest.raises(JacobianLensCancelled, match="stopped after 2 prompts"):
         fit_lens(
@@ -102,7 +102,7 @@ def test_a_graceful_stop_finishes_the_document_in_flight_and_resumes_exactly(
         )
     assert [sums.n_prompts for sums in saved] == [2]
 
-    monkeypatch.setattr(fit_module, "_commit", real_commit)
+    monkeypatch.setattr(fit_module, "_commit_doc", real_commit)
     resumed = fit_lens(
         model, _TOK, _DOCS[2:], kind="R", dim_batch=2, initial=saved[0], progress_base=2,
     )

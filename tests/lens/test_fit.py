@@ -11,20 +11,22 @@ ladder, an accelerator's zero rows, cancellation, unsupported blocks) hold.
 from __future__ import annotations
 
 import math
+import threading
 from typing import Any
 
 import pytest
 import torch
+from rslens.transport import AsyncZeroRowsError
 
 import drowse.lens.fit as fit_module
-from drowse.errors import RequestError, UnsupportedBlockError, is_out_of_memory_error
+from drowse.errors import RequestError, UnsupportedBlockError
 from drowse.lens.fit import LensSums, fit_lens, fit_site_layers
 from drowse.lens.jlens import JacobianLensCancelled, JacobianLensError
 from drowse.lens.key import FITTABLE_KINDS, site_layers
 from drowse.lens.transport import document_estimate
 from drowse.model.blocks import model_spec
 from tests.support.blocks import tiny_dense_model
-from tests.support.jlens_toys import TOY_D, CharTokenizer, frozen_toy
+from tests.support.jlens_toys import CharTokenizer, frozen_toy
 from tests.support.lens import LENS_PROMPTS
 from tests.support.lens_oracle import oracle_lens
 
@@ -173,19 +175,19 @@ def test_out_of_memory_halves_the_pass_and_keeps_the_result(
 ) -> None:
     model = frozen_toy()
     reference = fit_lens(model, _TOK, _DOCS[:2], kind="R", dim_batch=4).lens
-    real_pass = fit_module._pass
+    real_sweep = fit_module._sweep_doc
     widths: list[int] = []
 
     def flaky(*args: Any, **kwargs: Any) -> Any:
-        widths.append(args[4])
+        widths.append(kwargs["dim_batch"])
         if len(widths) == 1:
             raise RuntimeError("MPS backend out of memory (simulated)")
-        return real_pass(*args, **kwargs)
+        return real_sweep(*args, **kwargs)
 
-    monkeypatch.setattr(fit_module, "_pass", flaky)
+    monkeypatch.setattr(fit_module, "_sweep_doc", flaky)
     messages: list[str] = []
     fitted = fit_lens(model, _TOK, _DOCS[:2], kind="R", dim_batch=4, on_progress=messages.append)
-    assert widths[:3] == [4, 2, 2]
+    assert widths == [4, 2, 2]
     assert "dim_batch=2" in messages[-1]
     for site in ("out", "mid"):
         for layer in reference.layers(site):
@@ -198,26 +200,35 @@ def test_other_errors_and_a_width_of_one_still_raise(monkeypatch: pytest.MonkeyP
     def broken(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("shape mismatch")
 
-    monkeypatch.setattr(fit_module, "_pass", broken)
+    monkeypatch.setattr(fit_module, "_sweep_doc", broken)
     with pytest.raises(RuntimeError, match="shape mismatch"):
         fit_lens(model, _TOK, _DOCS[:1], kind="R")
 
     def oom(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("CUDA out of memory")
 
-    monkeypatch.setattr(fit_module, "_pass", oom)
+    monkeypatch.setattr(fit_module, "_sweep_doc", oom)
     with pytest.raises(RuntimeError, match="out of memory"):
         fit_lens(model, _TOK, _DOCS[:1], kind="R", dim_batch=1)
 
 
-def test_zero_rows_from_an_accelerator_read_as_out_of_memory() -> None:
-    good = torch.ones(2, 3, TOY_D)
-    fit_module._refuse_zero_rows(good)
-    lost = good.clone()
-    lost[1, 2] = 0
-    with pytest.raises(JacobianLensError) as info:
-        fit_module._refuse_zero_rows(lost)
-    assert is_out_of_memory_error(info.value)
+def test_zero_rows_from_an_accelerator_read_as_out_of_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = frozen_toy()
+    real_sweep = fit_module._sweep_doc
+    widths: list[int] = []
+
+    def zero_once(*args: Any, **kwargs: Any) -> Any:
+        widths.append(kwargs["dim_batch"])
+        if len(widths) == 1:
+            raise AsyncZeroRowsError("simulated MPS async zero rows")
+        return real_sweep(*args, **kwargs)
+
+    monkeypatch.setattr(fit_module, "_sweep_doc", zero_once)
+    fitted = fit_lens(model, _TOK, _DOCS[:1], kind="R", dim_batch=4)
+    assert widths == [4, 2]
+    assert fitted.lens.n_prompts == 1
 
 
 class _CountingEvent:
@@ -235,10 +246,11 @@ class _CountingEvent:
 def test_a_stop_between_documents_checkpoints_the_completed_prefix() -> None:
     model = frozen_toy()
     saved: list[int] = []
-    # Calls: before doc 0, after doc 0, before doc 1 (fires).
+    cancel = threading.Event()
     with pytest.raises(JacobianLensCancelled, match="after 1 prompts"):
         fit_lens(
-            model, _TOK, _DOCS, kind="R", cancel_event=_CountingEvent(3),
+            model, _TOK, _DOCS, kind="R", cancel_event=cancel,
+            on_progress=lambda _msg: cancel.set(),
             on_checkpoint=lambda sums: saved.append(sums.n_prompts),
         )
     assert saved == [1]
@@ -247,7 +259,7 @@ def test_a_stop_between_documents_checkpoints_the_completed_prefix() -> None:
 def test_a_stop_inside_a_document_abandons_it_without_a_checkpoint() -> None:
     model = frozen_toy()
     saved: list[int] = []
-    # dim_batch=2 over d=6: three passes; calls: start, after pass 1, after pass 2 (fires).
+    # Call 1: before fit starts; call 2: before doc 0; call 3: first cancel_check inside doc 0.
     with pytest.raises(JacobianLensCancelled, match="inside a document"):
         fit_lens(
             model, _TOK, _DOCS, kind="S", dim_batch=2, cancel_event=_CountingEvent(3),

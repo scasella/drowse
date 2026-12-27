@@ -17,7 +17,7 @@ catalogs. Unit ablation's hooks (`UnitOp`, `SparseUnitOp`) live in
 | `runtime.py` | `UnitsRuntime` (the anatomy once, `check`, `count`, `site`, `write_profile`, `stats`, `scales`; the dense `spec`/`block` for head reads), `UnitSite`, `UnitsUnavailableError` (422), `unit_ref` |
 | `capture.py` | `UnitTap` (one forward hook per touched module, a device ring, post-forward values), `TapUnit`, `SCALE_FLOOR` |
 | `instrument.py` | `UnitsInstrument` (`session.units`), `UnitsRun` |
-| `reads.py` | `UnitReader` (static reads, `top`, `find`, `stats`), the result types (`MlpNeuronRead`, `HeadRead`, `OvNeuronRead`, `QkNeuronRead`, `ExpertRead`, `Firing`, `TopResult`, `FindResult`, ...), `ContrastCache`/`ContrastStats`, `own_token_z`, `copy_score`, `token_logits` |
+| `reads.py` | `UnitReader` (static reads, `top`, `find`, `stats`), the result types (`MlpNeuronRead`, `HeadRead`, `OvNeuronRead`, `QkNeuronRead`, `ExpertRead`, `Firing`, `TopResult`, `FindResult`, ...), `ContrastCache`/`ContrastStats`, `own_token_z`, `copy_score`, `token_logits` (delegating `own_token_z`, `copy_score`, `head_ov_copy_z`, `null_subspace`, and `null_share` to `rslens.units`) |
 | `catalog.py` | the neuron-lens catalog: `fetch_catalog`, `catalog_status`, `list_catalogs`, `remove_catalog`, `UnitCatalog`, `CatalogBinding` (the session's view), `unit_url`, `LABEL_CREDIT` |
 
 Layer 7, beside `lens` and `sae`: imports `model`, `store`, `readout`, `lens` and

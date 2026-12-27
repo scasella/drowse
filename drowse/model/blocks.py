@@ -38,7 +38,6 @@ found.
 from __future__ import annotations
 
 import inspect
-import math
 import threading
 import weakref
 from collections.abc import Iterator, Mapping, Sequence
@@ -48,6 +47,17 @@ from typing import Any, Literal, cast
 
 import torch
 import torch.nn as nn
+from relp._device import promote_work_dtype
+from relp.adapters import probe_norm_offset
+from relp.rules import act_derivative, act_factor, apply_act
+from relp.spec import (
+    AttentionSpec as RelpAttentionSpec,
+    BlockSpec as RelpBlockSpec,
+    DenseMLPSpec as RelpDenseMLPSpec,
+    NormSpec as RelpNormSpec,
+    RotaryFn,
+    StackSpec as RelpStackSpec,
+)
 from transformers import PreTrainedModel
 
 from drowse.errors import UnsupportedBlockError
@@ -70,7 +80,6 @@ _ATTN_CHILDREN = frozenset({"q_proj", "k_proj", "v_proj", "o_proj", "q_norm", "k
 _MLP_CHILDREN = frozenset({"gate_proj", "up_proj", "down_proj", "act_fn"})
 _MOE_NAMES = frozenset({"experts", "router", "shared_expert", "shared_experts", "gate"})
 
-_GELU_C = math.sqrt(2.0 / math.pi)
 #: Probe-match tolerance, relative to the expected value.  Wide enough for
 #: bf16 modules, far below the O(1) gap between the shapes being told apart.
 _MATCH_RTOL = 3e-2
@@ -80,9 +89,7 @@ _MATCH_RTOL = 3e-2
 
 def activation(kind: ActivationKind, g: torch.Tensor) -> torch.Tensor:
     """``act(g)``: ``g·sigmoid(g)`` (SiLU) or tanh-approximated GELU."""
-    if kind == "silu":
-        return g * torch.sigmoid(g)
-    return 0.5 * g * (1.0 + torch.tanh(_GELU_C * (g + 0.044715 * g.pow(3))))
+    return apply_act(kind, g)
 
 
 def activation_factor(kind: ActivationKind, g: torch.Tensor) -> torch.Tensor:
@@ -91,19 +98,12 @@ def activation_factor(kind: ActivationKind, g: torch.Tensor) -> torch.Tensor:
     ``sigmoid(g)`` for SiLU, ``(1 + tanh(√(2/π)(g + 0.044715g³)))/2`` for
     tanh-GELU.
     """
-    if kind == "silu":
-        return torch.sigmoid(g)
-    return 0.5 * (1.0 + torch.tanh(_GELU_C * (g + 0.044715 * g.pow(3))))
+    return act_factor(kind, g)
 
 
 def activation_derivative(kind: ActivationKind, g: torch.Tensor) -> torch.Tensor:
     """``act'(g)``, the true derivative the standard (non-RelP) rules use."""
-    if kind == "silu":
-        s = torch.sigmoid(g)
-        return s * (1.0 + g * (1.0 - s))
-    inner = _GELU_C * (g + 0.044715 * g.pow(3))
-    t = torch.tanh(inner)
-    return 0.5 * (1.0 + t) + 0.5 * g * (1.0 - t * t) * _GELU_C * (1.0 + 3 * 0.044715 * g * g)
+    return act_derivative(kind, g)
 
 
 # -- the description -----------------------------------------------------------
@@ -450,44 +450,11 @@ def _norm_spec(
             f"{where} ({kind}) is not an RMSNorm with a plain or 1+w weight",
             layer=layer,
         )
-    offset = min(fits, key=fits.__getitem__)
-    if len(fits) > 1:
-        # Every gain is large enough that both conventions fit within the
-        # module's rounding: the module itself, run with a zero weight,
-        # answers its offset exactly (a plain norm 0, a 1+w norm the bare
-        # normalization).  The closer median is the fallback when it can't.
-        probed = _zero_weight_offset(module, x.to(device=device, dtype=dtype), x * r)
-        if probed is not None:
-            offset = probed
+    offset = next(iter(fits)) if len(fits) == 1 else probe_norm_offset(module)
     return NormSpec(
         module=module, dim=dim, eps=float(eps), offset=offset,
         weighted=w is not None,
     )
-
-
-def _zero_weight_offset(
-    module: nn.Module, x: torch.Tensor, normalized: torch.Tensor,
-) -> float | None:
-    """The offset an RMSNorm adds to its weight, read by calling it with a
-    zero weight (without touching its own), or ``None`` when that call
-    doesn't answer one of the two conventions."""
-    weight = getattr(module, "weight", None)
-    if not isinstance(weight, torch.Tensor):
-        return None
-    try:
-        with torch.no_grad():
-            y = torch.func.functional_call(
-                module, {"weight": torch.zeros_like(weight)}, (x,),
-            ).float().cpu()
-    except Exception:  # a hook-wrapped or exotic module: fall back
-        return None
-    if tuple(y.shape) != tuple(normalized.shape):
-        return None
-    implied = y / normalized
-    for offset in (0.0, 1.0):
-        if bool(((implied - offset).abs() <= _MATCH_RTOL).all()):
-            return offset
-    return None
 
 
 def _activation_kind(act: Any, layer: int, device: torch.device) -> ActivationKind:
@@ -1176,6 +1143,87 @@ def _embed_scale(embed: nn.Embedding) -> float:
     return scale
 
 
+def _to_relp_norm(norm: NormSpec | None) -> RelpNormSpec | None:
+    if norm is None:
+        return None
+    if not norm.weighted:
+        return RelpNormSpec(weight=None, eps=norm.eps, centred=False)
+    w = cast(torch.Tensor, getattr(norm.module, "weight"))
+    if norm.offset == 0.0:
+        return RelpNormSpec(weight=w, eps=norm.eps, centred=False)
+    work = promote_work_dtype(w.dtype)
+    return RelpNormSpec(weight=w.detach().to(work) + norm.offset, eps=norm.eps, centred=False)
+
+
+def _make_rotary_fn(rot: nn.Module, layer_type: str | None) -> RotaryFn:
+    if layer_type is not None:
+        def _fn_typed(x: torch.Tensor, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            c, s = rot(x, pos, layer_type)
+            return cast(torch.Tensor, c), cast(torch.Tensor, s)
+        return _fn_typed
+
+    def _fn(x: torch.Tensor, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        c, s = rot(x, pos)
+        return cast(torch.Tensor, c), cast(torch.Tensor, s)
+    return _fn
+
+
+def to_relp_stack_spec(spec: ModelSpec) -> RelpStackSpec:
+    """Convert a verified :class:`ModelSpec` into a zero-copy :class:`relp.StackSpec`."""
+    blocks = tuple(
+        RelpBlockSpec(
+            layer_idx=b.layer,
+            mixer=RelpAttentionSpec(
+                wo=b.attn.o.weight,
+                n_heads=b.attn.n_heads,
+                n_kv_heads=b.attn.n_kv_heads,
+                head_dim=b.attn.head_dim,
+                scaling=b.attn.scaling,
+                wq=b.attn.q.weight,
+                wk=b.attn.k.weight,
+                wv=None if b.attn.v is None else b.attn.v.weight,
+                bq=b.attn.q.bias,
+                bk=b.attn.k.bias,
+                bv=None if b.attn.v is None else b.attn.v.bias,
+                bo=b.attn.o.bias,
+                q_norm=_to_relp_norm(b.attn.q_norm),
+                k_norm=_to_relp_norm(b.attn.k_norm),
+                v_norm=_to_relp_norm(b.attn.v_norm),
+                causal=True,
+                sliding_window=b.attn.sliding_window,
+                logit_softcap=b.attn.logit_softcap,
+                rotary_fn=_make_rotary_fn(
+                    spec.rotary, b.attn.rope_table if spec.rotary_takes_layer_type else None,
+                ),
+            ),
+            mlp=RelpDenseMLPSpec(
+                wg=b.mlp.gate.weight,
+                wu=b.mlp.up.weight,
+                wd=b.mlp.down.weight,
+                act_name=b.mlp.act,
+                bg=b.mlp.gate.bias,
+                bu=b.mlp.up.bias,
+                bd=b.mlp.down.bias,
+            ),
+            n1=_to_relp_norm(b.attn_in_norm),
+            post1=_to_relp_norm(b.attn_out_norm),
+            n2=_to_relp_norm(b.mlp_in_norm),
+            post2=_to_relp_norm(b.mlp_out_norm),
+            scalar=b.scalar,
+        )
+        for b in spec.blocks
+    )
+    return RelpStackSpec(
+        blocks=blocks,
+        d_model=spec.d_model,
+        embed_weight=spec.embed.weight,
+        embed_scale=spec.embed_scale,
+        final_norm=_to_relp_norm(spec.final_norm),
+        unembed_weight=spec.unembed,
+        final_logit_softcap=spec.final_logit_softcap,
+    )
+
+
 __all__ = [
     "ActivationKind",
     "AttentionSpec",
@@ -1191,5 +1239,6 @@ __all__ = [
     "mlp_forward",
     "model_spec",
     "rotary_tables",
+    "to_relp_stack_spec",
     "verify_model_spec",
 ]

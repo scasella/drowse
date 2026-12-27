@@ -96,6 +96,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import torch
+from rslens.units import (
+    copy_score as _rslens_copy_score,
+    head_ov_copy_z,
+    null_share as _rslens_null_share,
+    null_subspace,
+    own_token_z as _rslens_own_token_z,
+)
 
 from drowse.base.atomic import artifact_lock, write_bytes_atomic
 from drowse.base.paths import ensure_within, model_dir
@@ -579,19 +586,14 @@ class FindResult:
 
 def own_token_z(A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:
     """``[V]``: each token's z in its own column of ``M[u, v] = A_u · B_v``
-    (``A``, ``B``: ``[V, k]``), from the mean and covariance of ``A``'s rows
-    (neuron-lens ``heads.own_token_z`` for one head)."""
-    abar = A.mean(0)
-    centred = A - abar
-    cov = centred.T @ centred / A.shape[0]
-    var = ((B @ cov) * B).sum(-1)
-    return ((A * B).sum(-1) - B @ abar) / var.clamp_min(1e-30).sqrt()
+    (``A``, ``B``: ``[V, k]``), via :func:`rslens.units.own_token_z`."""
+    return _rslens_own_token_z(A, B)
 
 
 def copy_score(A: torch.Tensor, B: torch.Tensor) -> float:
-    """Elhage et al.'s copying score ``Σλ / Σ|λ|`` of ``A Bᵀ`` from the
-    eigenvalues of ``Bᵀ A`` (its nonzero ones): +1 copies, −1 suppresses."""
-    return _copy_score_of(B.T @ A)
+    """Elhage et al.'s copying score ``Σλ / Σ|λ|`` of ``A Bᵀ`` via
+    :func:`rslens.units.copy_score`: +1 copies, −1 suppresses."""
+    return float(_rslens_copy_score(A, B).item())
 
 
 def _copy_score_of(bta: torch.Tensor) -> float:
@@ -1131,19 +1133,13 @@ class UnitReader:
 
     def null_basis(self) -> torch.Tensor:
         """The bottom :data:`NULL_SHARE` right-singular directions of
-        ``W_U diag(γ_final)``, ``[d, m]`` on the device (built once)."""
+        ``W_U diag(γ_final)``, ``[d, m]`` on the device (built once via
+        :func:`rslens.units.null_subspace`)."""
         null = self._null
         if null is None:
-            unembed = self._unembed()
-            gain = self._final_gain()
-            d = int(unembed.shape[1])
-            gram = torch.zeros(d, d, dtype=torch.float32, device=self.device)
-            for start in range(0, int(unembed.shape[0]), VOCAB_CHUNK):
-                rows = unembed[start:start + VOCAB_CHUNK].detach().float() * gain
-                gram += rows.T @ rows
-            vectors = torch.linalg.eigh(gram.cpu().double())[1]  # ascending
-            keep = max(1, int(NULL_SHARE * d))
-            null = self._null = vectors[:, :keep].float().to(self.device)
+            null = self._null = null_subspace(
+                self._unembed(), self._final_gain(), share=NULL_SHARE, chunk=VOCAB_CHUNK,
+            ).to(device=self.device, dtype=torch.float32)
         return null
 
     def neuron(self, ref: MlpNeuronRef, *, k: int = 8, hide_hubs: bool = False) -> MlpNeuronRead:
@@ -1178,7 +1174,7 @@ class UnitReader:
             skew, kurt = logit_moments(logits[None])
             null = self.null_basis()
             scalars = torch.stack([
-                w.norm(), cos_ab, (null.T @ w).pow(2).sum() / w.pow(2).sum().clamp_min(1e-30),
+                w.norm(), cos_ab, _rslens_null_share(w, null_basis=null),
                 skew[0], kurt[0],
             ]).cpu().tolist()
         w_norm, cos_ab_v, null_share, skew_v, kurt_v = (float(x) for x in scalars)
@@ -1519,6 +1515,14 @@ class UnitReader:
                 out[family] = (rows @ factor).view(-1, n_heads, hd)
             return B, out
 
+        if int(ids.shape[0]) <= VOCAB_CHUNK and int(ids.shape[0]) * width <= _CHUNK_ELEMENTS:
+            B, As = products(ids)
+            out_direct: dict[Family, tuple[torch.Tensor, torch.Tensor]] = {}
+            for family, A in As.items():
+                own_z, scores = head_ov_copy_z(A, B)
+                out_direct[family] = (own_z.T.contiguous(), scores)
+            return out_direct
+
         zeros = torch.zeros(n_heads, hd, dtype=torch.float32, device=self.device)
         count = 0
         mean = dict.fromkeys(a_factors, zeros)
@@ -1547,7 +1551,13 @@ class UnitReader:
                 own = (A * B).sum(-1) - (B * mean[family]).sum(-1)
                 var = torch.einsum("vhi,hij,vhj->vh", B, cov[family], B)
                 zs[family].append(own / var.clamp_min(1e-30).sqrt())
-        return {family: (torch.cat(zs[family]).T.contiguous(), bta[family]) for family in a_factors}
+        return {
+            family: (
+                torch.cat(zs[family]).T.contiguous(),
+                torch.tensor([_copy_score_of(bta[family][h]) for h in range(n_heads)], dtype=torch.float32),
+            )
+            for family in a_factors
+        }
 
     def _head_contrast(
         self, lenses: _Lenses, block: BlockSpec, family: Family,
@@ -1618,9 +1628,9 @@ class UnitReader:
                         family, weight, "own_token_z", label, absent=why,
                     )
                     continue
-                per_head, bta = maps[family]
+                per_head, copy_scores = maps[family]
                 z = per_head[0]
-                scores[family] = _copy_score_of(bta[0])
+                scores[family] = float(copy_scores[0])
                 unit: HalfUnit = "own_token_z"
                 if hide_hubs:
                     mean, std = self._head_contrast(lenses, block, family, norms).mean_std("ov")

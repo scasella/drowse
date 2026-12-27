@@ -1,21 +1,17 @@
 """The lens estimator: :func:`fit_lens`, transport over a corpus.
 
 One estimator fits every lens kind (J, R, K, S) at either or both sites
-(``out``, ``mid``).  Each document is linearized once
-(:func:`drowse.lens.transport.linearize`); then ``dim_batch`` basis seeds at
-a time sweep through every block's map: down from the last block's output
-for the output kinds (J/R, cotangents, :func:`~drowse.lens.transport.vjp`),
-up from the embedding for the input kinds (K/S, tangents,
-:func:`~drowse.lens.transport.jvp`).  One sweep covers every layer and both
-sites, so a document costs one forward plus ``ceil(d_model/dim_batch)``
-sweeps, whatever the layer request; restricting layers only trims the sweep
-(an output fit stops at its lowest layer, an input fit at its highest).
+(``out``, ``mid``), delegating per-document linearization and JVP/VJP sweeps
+to :mod:`relp.layers` and :mod:`rslens.transport` while owning drowse's
+corpus filtering, split-half persistence, checkpoint cadence, and graceful
+vs. prompt cancellation.
 
 **Weighting.** Seeds go in at every valid position ``[skip_first, T − 1)``
-and each site's read is the mean over the same positions, so each document
-contributes one per-document estimate and documents weigh equally at
-ragged lengths.  Documents of ``skip_first + 1`` tokens or fewer are
-dropped up front; ``n_prompts`` counts consumed documents.
+and each site's read is the mean over the same positions
+(``doc_weighting="equal"``), so each document contributes one per-document
+estimate and documents weigh equally at ragged lengths.  Documents of
+``skip_first + 1`` tokens or fewer are dropped up front; ``n_prompts``
+counts consumed documents.
 
 **Split-half.** Documents alternate between two halves by their index in
 the corpus (even, odd).  The estimator keeps the total sums and the odd
@@ -24,15 +20,14 @@ mean_odd‖ / ‖mean‖``: how differently two halves of the corpus read, which
 also says whether more documents would help.  It costs one more fp32 lens
 in RAM; ``split_half=False`` drops it.
 
-**Memory and devices.** Accumulators are fp32 on the CPU.  A sweep stages
-its reads on the device and moves them to the host in one transfer per pass
-(on MPS that transfer also drains Metal's command queue, whose exhaustion
-silently zeroes work); an all-zero row from an accelerator is that
-asynchronous failure and retries the pass at a smaller width, as an OOM
-does.  ``dim_batch`` halves on OOM and stays down for the rest of the fit.
-Cancellation is checked between passes and documents: a stop between
-documents checkpoints the completed prefix, one inside a document abandons
-that document's partial sums (the caller reloads from the last checkpoint).
+**Memory and devices.** Accumulators are fp32 on the CPU.  ``rslens.transport``
+stages per-document reads on CPU, checks for MPS asynchronous zero-row
+collapse (:class:`~rslens.transport.AsyncZeroRowsError`), and retries OOMs
+at smaller widths; ``dim_batch`` halves on OOM and stays down for the rest of
+the fit.  Cancellation is checked between passes and documents: a stop
+between documents checkpoints the completed prefix, one inside a document
+abandons that document's partial sums (the caller reloads from the last
+checkpoint).
 """
 
 from __future__ import annotations
@@ -45,6 +40,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import torch
+from relp.layers import linearize as _relp_linearize
+from relp.rules import Rules
+from relp.spec import StackSpec
+from rslens.transport import (
+    Accumulator,
+    AsyncZeroRowsError,
+    r_lens_doc,
+    s_lens_doc,
+    target_layers,
+)
 
 from drowse.errors import RequestError, is_out_of_memory_error
 from drowse.lens.jlens import (
@@ -58,18 +63,8 @@ from drowse.lens.jlens import (
     JacobianLensError,
 )
 from drowse.lens.key import FAMILY_DIRECTION, FITTABLE_KINDS, LENS_SITES, LensKey, site_layers
-from drowse.lens.transport import (
-    blocks_needed,
-    forward_sweep,
-    jvp,
-    linearize,
-    reverse_sweep,
-    rules_for,
-    seed_block,
-    step_for,
-    vjp,
-)
-from drowse.model.blocks import ModelSpec, verify_model_spec
+from drowse.lens.transport import rules_for
+from drowse.model.blocks import ModelSpec, to_relp_stack_spec, verify_model_spec
 
 log = logging.getLogger(__name__)
 
@@ -250,28 +245,6 @@ class LensFit:
     split_half: dict[str, dict[int, float]] = field(default_factory=dict)
 
 
-class _AsyncZeroRows(JacobianLensError):
-    """An accelerator returned an all-zero row: work silently lost (an
-    asynchronous out of memory on the command queue)."""
-
-
-class _Steps:
-    """The per-block maps as they run on the fit's device (compiled on CUDA,
-    falling back to eager when compilation fails)."""
-
-    def __init__(self, device: torch.device) -> None:
-        self.device = device
-        self.forward: Callable[..., tuple[torch.Tensor, torch.Tensor]] = step_for(jvp, device)
-        self.reverse: Callable[..., tuple[torch.Tensor, torch.Tensor]] = step_for(vjp, device)
-
-    @property
-    def compiled(self) -> bool:
-        return self.forward is not jvp or self.reverse is not vjp
-
-    def eager(self) -> None:
-        self.forward, self.reverse = jvp, vjp
-
-
 def _prepare_rows(
     tokenizer: Any,
     prompts: Sequence[str],
@@ -359,8 +332,9 @@ def fit_lens(
     completed prefix first), and ``stop_event`` is graceful (the document in
     flight finishes, the completed prefix is checkpointed, then
     :class:`JacobianLensCancelled` is raised), which is what the CLI's
-    SIGTERM/SIGINT handler sets so an interrupted fit always saves.  ``input_id_rows`` is the pre-tokenized sibling of
-    ``prompts`` (still cut at ``max_seq_len``).  ``spec`` is a verified
+    SIGTERM/SIGINT handler sets so an interrupted fit always saves.
+    ``input_id_rows`` is the pre-tokenized sibling of ``prompts`` (still cut
+    at ``max_seq_len``).  ``spec`` is a verified
     :class:`~drowse.model.blocks.ModelSpec`; without one the model is
     verified first (:func:`~drowse.model.blocks.verify_model_spec`), so the
     caller holds it exclusively and unsteered.  An unsupported block raises
@@ -425,6 +399,62 @@ def fit_lens(
     )
 
 
+def _sweep_doc(
+    target: StackSpec,
+    ids: torch.Tensor,
+    acc: Accumulator,
+    *,
+    direction: str,
+    rules: Rules,
+    dim_batch: int,
+    skip_first: int,
+    max_layer: int | None,
+    cancel_check: Callable[[], None] | None,
+) -> None:
+    """Run one document's R- or S-lens sweep via :mod:`rslens.transport`."""
+    for slot in acc.sums:
+        if slot[1] == 0:
+            acc.sums[slot].zero_()
+    acc.n_docs = [0, 0]
+    acc.weights = [0.0, 0.0]
+    if direction == "output":
+        r_lens_doc(
+            target, ids, acc, 0, dim_batch=dim_batch, skip_first=skip_first,
+            rules=rules, cancel_check=cancel_check,
+        )
+    else:
+        maps = (
+            None
+            if max_layer is None or max_layer >= target.n_layers - 1
+            else _relp_linearize(
+                target, ids, skip_first=skip_first, rules=rules, max_layer=max_layer,
+            )
+        )
+        s_lens_doc(
+            target, ids, acc, 0, dim_batch=dim_batch, maps=maps,
+            skip_first=skip_first, rules=rules, cancel_check=cancel_check,
+        )
+
+
+def _commit_doc(
+    sums: LensSums,
+    acc: Accumulator,
+    plan: Mapping[str, Sequence[int]],
+    *,
+    odd: bool,
+) -> None:
+    """Add one completed document's staged estimates into ``sums``."""
+    targets = [sums.total]
+    if odd and sums.odd is not None:
+        targets.append(sums.odd)
+    for site, wanted in plan.items():
+        est = acc.mean(site, half=0)
+        for layer in wanted:
+            mat = est[layer]
+            for target in targets:
+                target[site][layer].add_(mat)
+
+
 def _run(
     spec: ModelSpec,
     rows: list[torch.Tensor],
@@ -442,15 +472,20 @@ def _run(
     stop_event: Any | None,
 ) -> LensFit:
     device = spec.embed.weight.device
-    work = torch.promote_types(spec.embed.weight.dtype, torch.float32)
     d = spec.d_model
     direction = FAMILY_DIRECTION[key.family]
     rules = rules_for(key.kind)
-    blocks = blocks_needed(direction, spec.n_layers, plan)
-    slots = [(site, layer) for site in plan for layer in plan[site]]
-    slot_of = {entry: index for index, entry in enumerate(slots)}
-    out_layers, mid_layers = plan.get("out", []), plan.get("mid", [])
-    steps = _Steps(device)
+    stack = to_relp_stack_spec(spec)
+    max_layer = (
+        None if direction == "output"
+        else max(layer for wanted in plan.values() for layer in wanted)
+    )
+    acc_layers = (
+        {site: target_layers("R", site, spec.n_layers) for site in plan}
+        if direction == "output"
+        else {site: (max_layer + 1 if max_layer is not None else spec.n_layers) for site in plan}
+    )
+    doc_acc = Accumulator(acc_layers, d, device="cpu", doc_weighting="equal", dtype=torch.float32)
     batch = min(dim_batch, d)
     n_done = 0
     next_checkpoint = checkpoint_every
@@ -471,7 +506,13 @@ def _run(
     def stopping() -> bool:
         return stop_event is not None and stop_event.is_set()
 
-    maps: Any = None
+    def cancel_check() -> None:
+        if cancelled():
+            _drain(device)
+            raise JacobianLensCancelled(
+                f"lens fit cancelled inside a document after {n_done} prompts"
+            )
+
     try:
         with torch.no_grad():
             for ids in rows:
@@ -484,44 +525,24 @@ def _run(
                         checkpoint()
                     raise JacobianLensCancelled(f"lens fit stopped after {n_done} prompts")
                 odd = sums.n_prompts % 2 == 1
-                maps = linearize(spec, ids, rules=rules, skip_first=skip_first, blocks=blocks)
-                n_rows = next(iter(maps.values())).n_rows
-                start = 0
-                while start < d:
-                    b = min(batch, d - start)
+                while True:
                     try:
-                        host = _pass(
-                            maps, steps, direction, start, b, n_rows,
-                            n_layers=spec.n_layers, d=d, device=device, work=work,
-                            out_layers=out_layers, mid_layers=mid_layers,
-                            slot_of=slot_of,
+                        _sweep_doc(
+                            stack, ids, doc_acc, direction=direction, rules=rules,
+                            dim_batch=batch, skip_first=skip_first, max_layer=max_layer,
+                            cancel_check=cancel_check if cancel_event is not None else None,
                         )
+                        break
                     except RuntimeError as exc:
-                        if steps.compiled and not is_out_of_memory_error(exc):
-                            log.warning(
-                                "lens fit: the compiled block maps failed (%s); "
-                                "running them eagerly", exc,
-                            )
-                            steps.eager()
-                            continue
-                        if not is_out_of_memory_error(exc) or batch <= 1:
+                        is_retryable = isinstance(exc, AsyncZeroRowsError) or is_out_of_memory_error(exc)
+                        if not is_retryable or batch <= 1:
                             raise
                         batch = max(1, batch // 2)
                         _empty_device_cache(device)
                         log.warning(
                             "lens fit: out of memory — retrying the pass at dim_batch=%d", batch,
                         )
-                        continue
-                    _commit(sums, host, slots, start, b, odd=odd, direction=direction)
-                    start += b
-                    if start < d and cancelled():
-                        # A partial document is not a consistent sum: abandon
-                        # it; the caller resumes from the last checkpoint.
-                        _drain(device)
-                        raise JacobianLensCancelled(
-                            f"lens fit cancelled inside a document after {n_done} prompts"
-                        )
-                maps = None
+                _commit_doc(sums, doc_acc, plan, odd=odd)
                 sums.n_prompts += 1
                 n_done += 1
                 if on_progress is not None:
@@ -544,7 +565,6 @@ def _run(
                         _empty_device_cache(device)
                     next_checkpoint = (n_done // checkpoint_every + 1) * checkpoint_every
     finally:
-        maps = None
         if device.type in {"mps", "cuda"}:
             _drain(device)
             gc.collect()
@@ -552,87 +572,6 @@ def _run(
     split = sums.split_half()
     sums.odd = None
     return LensFit(lens=sums.finish(), split_half=split)
-
-
-def _pass(
-    maps: Mapping[int, Any],
-    steps: _Steps,
-    direction: str,
-    start: int,
-    b: int,
-    n_rows: int,
-    *,
-    n_layers: int,
-    d: int,
-    device: torch.device,
-    work: torch.dtype,
-    out_layers: Sequence[int],
-    mid_layers: Sequence[int],
-    slot_of: Mapping[tuple[str, int], int],
-) -> torch.Tensor:
-    """One sweep of ``b`` seeds; the staged reads on the host, ``[slots, b, d]``."""
-    stage = torch.empty(len(slot_of), b, d, device=device, dtype=torch.float32)
-    filled: list[int] = []
-
-    def emit(site: str, layer: int, est: torch.Tensor) -> None:
-        slot = slot_of.get((site, layer))
-        if slot is not None:
-            stage[slot].copy_(est)
-            filled.append(slot)
-
-    seeds = seed_block(b, n_rows, d, start, device=device, dtype=work)
-    if direction == "output":
-        reverse_sweep(
-            maps, seeds, n_layers=n_layers, out_layers=out_layers,
-            mid_layers=mid_layers, emit=emit, step=steps.reverse,
-        )
-    else:
-        forward_sweep(
-            maps, seeds, out_layers=out_layers, mid_layers=mid_layers,
-            emit=emit, step=steps.forward,
-        )
-    if len(filled) != len(slot_of):
-        raise JacobianLensError("a transport sweep skipped a requested site or layer")
-    if device.type == "cpu":
-        return stage
-    host = stage.to("cpu")
-    _refuse_zero_rows(host)
-    return host
-
-
-def _refuse_zero_rows(host: torch.Tensor) -> None:
-    """Metal reports command-queue exhaustion asynchronously: nothing raises
-    and the work comes back as zeros.  No lens row is ever exactly zero (the
-    residual path alone contributes), so a zero row is lost work; the error
-    reads as an out of memory, so the pass retries at a smaller width."""
-    if bool((host.abs().sum(dim=-1) == 0).any()):
-        raise _AsyncZeroRows(
-            "a transport pass came back with zero rows from the device — an "
-            "asynchronous out of memory on the command queue"
-        )
-
-
-def _commit(
-    sums: LensSums,
-    host: torch.Tensor,
-    slots: Sequence[tuple[str, int]],
-    start: int,
-    b: int,
-    *,
-    odd: bool,
-    direction: str,
-) -> None:
-    targets = [sums.total]
-    if odd and sums.odd is not None:
-        targets.append(sums.odd)
-    for index, (site, layer) in enumerate(slots):
-        rows = host[index]
-        for target in targets:
-            matrix = target[site][layer]
-            if direction == "output":
-                matrix[start:start + b].add_(rows)
-            else:
-                matrix[:, start:start + b].add_(rows.T)
 
 
 __all__ = [

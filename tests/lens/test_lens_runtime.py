@@ -1438,8 +1438,6 @@ def test_cuda_transport_scopes_tf32_to_the_matmul(
     with _scoped_tf32(torch.device("cpu")):
         assert torch.get_float32_matmul_precision() == before
 
-    set_calls: list[str] = []
-    monkeypatch.setattr(torch, "set_float32_matmul_precision", set_calls.append)
     s = LensHarness()
     s.lens.fit(_PROMPTS)
     runtime = s.lens.runtime
@@ -1451,5 +1449,7 @@ def test_cuda_transport_scopes_tf32_to_the_matmul(
             lens, layers, torch.device("cpu"),
         ),
     )
+    set_calls: list[str] = []
+    monkeypatch.setattr(torch, "set_float32_matmul_precision", set_calls.append)
     s.lens.enable_live()
     assert set_calls == []

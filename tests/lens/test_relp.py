@@ -19,10 +19,11 @@ from typing import Any
 
 import pytest
 import torch
+from relp.layers import Attention
+from relp.rules import HALF_RULE_BETA, RELP_RULES, relp_rules
 
 from drowse.cli.verbs.lens import lens_fit_is_noop
 from drowse.lens.jlens import JacobianLens
-from drowse.lens.relp import HALF_RULE_BETA, RELP_RULES
 from drowse.base.source_registry import SourceRef
 from drowse.lens.key import LensKey
 from drowse.lens.store import (
@@ -43,7 +44,6 @@ from tests.support.blocks import tiny_dense_model
 from tests.support.jlens_toys import TOY_D
 from tests.support.lens import LENS_PROMPTS as _PROMPTS
 from tests.support.lens import LensHarness
-from tests.support.lens_oracle import RelpOracleError, relp_backward_rules
 
 _DENSE_MODEL_ID = "toy/relp-dense-model"
 DENSE_D = TOY_D
@@ -68,6 +68,7 @@ def test_relp_rules_record_the_three_rules() -> None:
     assert RELP_RULES == {
         "ln_rule": True, "identity_rule": True, "half_rule": True,
         "half_rule_beta": HALF_RULE_BETA, "include_qk_norms": False,
+        "scores_norm": True,
     }
     assert lens_estimator_policy("R")["rules"] == RELP_RULES
     assert lens_estimator_policy("S")["rules"] == RELP_RULES
@@ -79,7 +80,7 @@ def test_relp_rules_record_the_three_rules() -> None:
 def test_transport_mlp_and_norm_maps_follow_the_rules(family: str) -> None:
     """Under ``relp`` the MLP's factors are β·φ(g)·u and β·act(g), and the
     residual norms are diagonal; under ``standard`` they are act'(g)·u,
-    act(g) and the full norm Jacobian.  Checked on the oracle's patched
+    act(g) and the full norm Jacobian.  Checked on ``relp_rules``'s patched
     autograd tangent through one MLP (identity rule + half rule)."""
     model = tiny_dense_model(family)
     spec = model_spec(model)
@@ -87,17 +88,19 @@ def test_transport_mlp_and_norm_maps_follow_the_rules(family: str) -> None:
     ids = torch.arange(3, 13)
     relp = linearize(spec, ids, rules="relp", skip_first=2)[1]
     standard = linearize(spec, ids, rules="standard", skip_first=2)[1]
-    assert relp.attn_in.xhat is None and relp.mlp_in.xhat is None
-    assert standard.attn_in.xhat is not None and standard.mlp_in.xhat is not None
+    assert relp.n1 is not None and relp.n2 is not None
+    assert standard.n1 is not None and standard.n2 is not None
+    assert relp.n1.x is None and relp.n2.x is None
+    assert standard.n1.x is not None and standard.n2.x is not None
     # Head norms keep their true derivative under both rule sets.
-    if relp.q_norm is not None:
-        assert relp.q_norm.xhat is not None
+    assert isinstance(relp.mix, Attention)
+    if block.attn.q_norm is not None:
+        assert relp.mix.q is not None and relp.mix.rq is not None
 
     mlp = block.mlp
     x = torch.randn(4, spec.d_model, dtype=torch.float64)
     dx = torch.randn(4, spec.d_model, dtype=torch.float64)
-    blocks = [b.module for b in spec.blocks]
-    with relp_backward_rules(blocks), torch.enable_grad():
+    with relp_rules(model, rules="relp"), torch.enable_grad():
         xr = x.clone().requires_grad_(True)
         out = block.module.get_submodule("mlp")(xr)
         (vjp,) = torch.autograd.grad(out, xr, grad_outputs=dx)
@@ -114,11 +117,10 @@ def test_transport_mlp_and_norm_maps_follow_the_rules(family: str) -> None:
 
 def test_oracle_patches_keep_forwards_and_restore_modules() -> None:
     model = tiny_dense_model("llama")
-    blocks = [b.module for b in model_spec(model).blocks]
     ids = torch.arange(3, 13)[None]
     with torch.no_grad():
         plain = model(ids).logits
-        with relp_backward_rules(blocks):
+        with relp_rules(model, rules="relp"):
             patched = model(ids).logits
     assert torch.equal(plain, patched)
     assert all("forward" not in module.__dict__ for module in model.modules())
@@ -130,8 +132,8 @@ def test_oracle_refuses_a_preexisting_instance_forward() -> None:
     mlp = block.mlp
     object.__setattr__(mlp, "forward", lambda x: x)
     try:
-        with pytest.raises(RelpOracleError, match="instance-level forward"):
-            with relp_backward_rules([block]):
+        with pytest.raises(ValueError, match="instance-level forward"):
+            with relp_rules(model, rules="relp"):
                 pass
     finally:
         object.__delattr__(mlp, "forward")

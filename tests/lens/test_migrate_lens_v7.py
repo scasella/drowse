@@ -55,7 +55,7 @@ def _v6_policy(*, relp: bool, pre_fix: bool = False) -> dict[str, Any]:
         "doc_chars": 4000,
     }
     if relp and not pre_fix:
-        from drowse.lens.relp import RELP_RULES
+        from relp.rules import RELP_RULES
 
         policy["method"] = "relp_cotangent_sum"
         policy["backward_rules"] = dict(RELP_RULES)
@@ -219,7 +219,7 @@ def test_migrates_a_v6_home_without_touching_shard_bytes(_home: Path) -> None:
 
 
 def test_pre_fix_relp_pointer_migrates_as_an_r_lens(_home: Path) -> None:
-    from drowse.lens.relp import RELP_RULES
+    from relp.rules import RELP_RULES
     from drowse.lens.store import load_local_lens
 
     matrices = _matrices(3)

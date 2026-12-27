@@ -159,7 +159,7 @@ def lens_estimator_policy(
     key = LensKey(kind)
     rules: dict[str, Any] | None = None
     if key.relp:
-        from drowse.lens.relp import RELP_RULES
+        from relp.rules import RELP_RULES
 
         rules = dict(RELP_RULES)
     return {

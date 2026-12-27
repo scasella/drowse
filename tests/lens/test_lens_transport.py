@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 import torch
+from relp.layers import Attention
 
 from drowse.lens.key import site_layers
 from drowse.lens.transport import (
@@ -76,11 +77,12 @@ def test_rules_differ_and_softcap_and_window_bind() -> None:
     model = _model("gemma2")
     spec = model_spec(model)
     maps = linearize(spec, _IDS, rules="relp", skip_first=_SKIP)
-    factor = maps[0].score_factor
+    attn = maps[0].mix
+    assert isinstance(attn, Attention)
+    factor = attn.score_factor
     assert isinstance(factor, torch.Tensor)
-    scaling = spec.blocks[0].attn.scaling
-    visible = maps[0].p > 0
-    assert float((factor[visible] / scaling).min()) < 0.5
+    visible = attn.p > 0
+    assert float(factor[visible].min()) < 0.5
     assert int(visible.sum(-1).max()) <= 3
     layers = {"out": [0], "mid": [1]}
     relp = document_estimate(spec, _IDS, kind="R", layers=layers, skip_first=_SKIP)
@@ -94,18 +96,18 @@ def test_block_maps_satisfy_the_adjoint_identity(family: str, rules: str) -> Non
     spec = model_spec(_model(family))
     maps = linearize(spec, _IDS, rules=rules, skip_first=_SKIP)  # type: ignore[arg-type]
     gen = torch.Generator().manual_seed(3)
-    for layer_map in maps.values():
+    for layer_idx, layer_map in maps.items():
         shape = (3, layer_map.n_rows, spec.d_model)
         u = torch.randn(shape, generator=gen, dtype=torch.float64)
         v = torch.randn(shape, generator=gen, dtype=torch.float64)
         out_v, mid_v = jvp(layer_map, v)
-        inp_u, _mid_u = vjp(layer_map, u)
+        inp_u, _mid_u, _in_u = vjp(layer_map, u)
         lhs, rhs = float((u * out_v).sum()), float((inp_u * v).sum())
-        assert abs(lhs - rhs) <= 1e-10 * max(abs(lhs), 1.0), (family, layer_map.layer)
+        assert abs(lhs - rhs) <= 1e-10 * max(abs(lhs), 1.0), (family, layer_idx)
         # The map to ``mid`` and its transpose (a cotangent seeded there).
-        inp_mid, _ = vjp(layer_map, torch.zeros_like(u), mid_seed=u)
+        inp_mid, _, _ = vjp(layer_map, torch.zeros_like(u), mid_seed=u)
         lhs, rhs = float((u * mid_v).sum()), float((inp_mid * v).sum())
-        assert abs(lhs - rhs) <= 1e-10 * max(abs(lhs), 1.0), (family, layer_map.layer)
+        assert abs(lhs - rhs) <= 1e-10 * max(abs(lhs), 1.0), (family, layer_idx)
 
 
 def test_restricted_layers_match_the_full_sweep() -> None:

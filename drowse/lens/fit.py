@@ -420,7 +420,7 @@ def _sweep_doc(
     if direction == "output":
         r_lens_doc(
             target, ids, acc, 0, dim_batch=dim_batch, skip_first=skip_first,
-            rules=rules, cancel_check=cancel_check,
+            rules=rules, retry=False, cancel_check=cancel_check,
         )
     else:
         maps = (
@@ -432,7 +432,7 @@ def _sweep_doc(
         )
         s_lens_doc(
             target, ids, acc, 0, dim_batch=dim_batch, maps=maps,
-            skip_first=skip_first, rules=rules, cancel_check=cancel_check,
+            skip_first=skip_first, rules=rules, retry=False, cancel_check=cancel_check,
         )
 
 

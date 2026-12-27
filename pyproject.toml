@@ -55,8 +55,8 @@ dependencies = [
     # drowse-core's arrays cross into Python as numpy (rust-numpy); transformers
     # already requires it, so this only states what was always installed.
     "numpy>=1.26",
-    "relp-lm>=1.0.0",
-    "rslens>=1.0.0",
+    "relp-lm>=1.0.1",
+    "rslens>=1.0.1",
     "pyyaml>=6.0",
     "fastapi>=0.110",
     "uvicorn[standard]>=0.44.0",

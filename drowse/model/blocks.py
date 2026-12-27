@@ -47,7 +47,6 @@ from typing import Any, Literal, cast
 
 import torch
 import torch.nn as nn
-from relp._device import promote_work_dtype
 from relp.adapters import probe_norm_offset
 from relp.rules import act_derivative, act_factor, apply_act
 from relp.spec import (
@@ -1149,10 +1148,7 @@ def _to_relp_norm(norm: NormSpec | None) -> RelpNormSpec | None:
     if not norm.weighted:
         return RelpNormSpec(weight=None, eps=norm.eps, centred=False)
     w = cast(torch.Tensor, getattr(norm.module, "weight"))
-    if norm.offset == 0.0:
-        return RelpNormSpec(weight=w, eps=norm.eps, centred=False)
-    work = promote_work_dtype(w.dtype)
-    return RelpNormSpec(weight=w.detach().to(work) + norm.offset, eps=norm.eps, centred=False)
+    return RelpNormSpec(weight=w, eps=norm.eps, centred=False, offset=norm.offset)
 
 
 def _make_rotary_fn(rot: nn.Module, layer_type: str | None) -> RotaryFn:
@@ -1160,11 +1156,13 @@ def _make_rotary_fn(rot: nn.Module, layer_type: str | None) -> RotaryFn:
         def _fn_typed(x: torch.Tensor, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
             c, s = rot(x, pos, layer_type)
             return cast(torch.Tensor, c), cast(torch.Tensor, s)
+        setattr(_fn_typed, "_rope_cache_key", (id(rot), layer_type))
         return _fn_typed
 
     def _fn(x: torch.Tensor, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         c, s = rot(x, pos)
         return cast(torch.Tensor, c), cast(torch.Tensor, s)
+    setattr(_fn, "_rope_cache_key", (id(rot), None))
     return _fn
 
 

@@ -37,10 +37,15 @@ import shutil
 import sys
 from typing import Any
 
-from relp.rules import RELP_RULES as _PRE_FIX_RELP_RULES
-
 _V6 = 6
 _V7 = 7
+_PRE_FIX_RELP_RULES = {
+    "ln_rule": True,
+    "identity_rule": True,
+    "half_rule": True,
+    "half_rule_beta": 0.5,
+    "include_qk_norms": False,
+}
 _CARRIED_FIELDS = (
     "n_prompts", "d_model", "dtype", "corpus_spec", "corpus_sha256",
     "corpus_hash_kind", "seq_len", "dim_batch", "raw_corpus_sha256",

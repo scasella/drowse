@@ -13,9 +13,8 @@ from typing import Literal, NamedTuple
 
 import torch
 from relp.adapters import block_to_spec
-from relp.spec import BlockSpec as RelpBlockSpec, DenseMLPSpec
+from relp.spec import AttentionSpec, BlockSpec as RelpBlockSpec, DenseMLPSpec
 from rslens.units import (
-    head_write_subspaces,
     mlp_read_directions,
     mlp_write_directions,
     ov_gate_read_directions,
@@ -144,10 +143,62 @@ def attn_neuron_writes(lay: LayerAnatomy) -> torch.Tensor:
     return ov_write_directions(lay.to_block_spec()).cpu()
 
 
+def _slice_ov_write_block(lay: LayerAnatomy, cols: slice) -> RelpBlockSpec:
+    """Slice ``lay``'s mixer output projection to ``cols`` on native weight before FP32 cast."""
+    block = lay.to_block_spec()
+    mixer = block.mixer
+    assert mixer is not None
+    if isinstance(mixer, AttentionSpec):
+        sliced = replace(mixer, wo=mixer.wo[:, cols])
+    else:
+        sliced = replace(mixer, w_out=mixer.w_out[:, cols])
+    return replace(block, mixer=sliced)
+
+
+def _single_head_read_block(block: RelpBlockSpec, h: int, kv: int) -> RelpBlockSpec:
+    """Slice a dense attention block to query head ``h`` and KV head ``kv`` before FP32 cast."""
+    attn = block.mixer
+    assert isinstance(attn, AttentionSpec)
+    hd = attn.head_dim
+    if attn.wqkv is not None:
+        wqkv = attn.wqkv.detach()
+        if attn.wqkv_layout == "chunked":
+            q_all, k_all, v_all = wqkv.chunk(3, dim=0)
+            wq_h = q_all[h * hd : (h + 1) * hd]
+            wk_h = k_all[kv * hd : (kv + 1) * hd]
+            wv_h: torch.Tensor | None = v_all[kv * hd : (kv + 1) * hd]
+        else:
+            d = int(wqkv.shape[1])
+            qkv3 = wqkv.view(attn.n_kv_heads, 3, hd, d)
+            wq_h = qkv3[h, 0]
+            wk_h = qkv3[kv, 1]
+            wv_h = qkv3[kv, 2]
+    else:
+        assert attn.wq is not None and attn.wk is not None
+        if attn.gate_in_q:
+            d = int(attn.wq.shape[1])
+            wq_h = attn.wq.detach().view(attn.n_heads, 2 * hd, d)[h, :hd]
+        else:
+            wq_h = attn.wq.detach()[h * hd : (h + 1) * hd]
+        wk_h = attn.wk.detach()[kv * hd : (kv + 1) * hd]
+        wv_h = None if attn.wv is None else attn.wv.detach()[kv * hd : (kv + 1) * hd]
+    sliced = AttentionSpec(
+        wo=attn.wo[:, :hd],
+        n_heads=1,
+        n_kv_heads=1,
+        head_dim=hd,
+        scaling=attn.scaling,
+        wq=wq_h,
+        wk=wk_h,
+        wv=wv_h,
+    )
+    return replace(block, mixer=sliced)
+
+
 def attn_neuron_write(lay: LayerAnatomy, n: int) -> torch.Tensor:
     """OV neuron ``n``'s write ``γ_mix_out ⊙ W_O[:, n]``, ``[d_model]``."""
     n = _check("OV neuron", n, lay.mixer.width, lay.layer)
-    return ov_write_directions(lay.to_block_spec())[:, n].cpu()
+    return ov_write_directions(_slice_ov_write_block(lay, slice(n, n + 1)))[:, 0].cpu()
 
 
 def head_write_matrix(lay: LayerAnatomy, h: int) -> torch.Tensor:
@@ -155,7 +206,8 @@ def head_write_matrix(lay: LayerAnatomy, h: int) -> torch.Tensor:
     ``[d_model, head_dim]``: ``W_O^h z`` for the head's output ``z`` as it
     lands at ``mid``."""
     h = _check("head", h, lay.mixer.n_heads, lay.layer)
-    return head_write_subspaces(lay.to_block_spec())[h].cpu().contiguous()
+    hd = lay.mixer.head_dim
+    return ov_write_directions(_slice_ov_write_block(lay, slice(h * hd, (h + 1) * hd))).cpu().contiguous()
 
 
 class AttnRows(NamedTuple):
@@ -216,13 +268,12 @@ def head_read_rows(spec: BlockSpec, h: int) -> HeadReads:
     for k, v), on a dense block's description."""
     attn = spec.attn
     h = _check("head", h, attn.n_heads, spec.layer)
-    hd = attn.head_dim
     kv = attn.kv_head(h)
-    block = block_to_spec(spec.module, spec.layer)
+    one_head = _single_head_read_block(block_to_spec(spec.module, spec.layer), h, kv)
     return HeadReads(
-        query=qk_query_read_directions(block)[h * hd : (h + 1) * hd].cpu(),
-        key=qk_key_read_directions(block)[kv * hd : (kv + 1) * hd].cpu(),
-        value=ov_value_read_directions(block)[h * hd : (h + 1) * hd].cpu(),
+        query=qk_query_read_directions(one_head).cpu(),
+        key=qk_key_read_directions(one_head).cpu(),
+        value=ov_value_read_directions(one_head).cpu(),
     )
 
 

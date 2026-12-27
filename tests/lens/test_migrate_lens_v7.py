@@ -219,7 +219,6 @@ def test_migrates_a_v6_home_without_touching_shard_bytes(_home: Path) -> None:
 
 
 def test_pre_fix_relp_pointer_migrates_as_an_r_lens(_home: Path) -> None:
-    from relp.rules import RELP_RULES
     from drowse.lens.store import load_local_lens
 
     matrices = _matrices(3)
@@ -227,12 +226,13 @@ def test_pre_fix_relp_pointer_migrates_as_an_r_lens(_home: Path) -> None:
         model_dir(_MODEL) / "jlens" / "local" / "relp", matrices,
         relp=True, pre_fix=True,
     )
-    assert _script().migrate_home(_home, log=lambda _line: None) == 1
-    loaded = load_local_lens(_MODEL, "r")
-    assert loaded is not None
-    lens, manifest = loaded
-    assert lens.key == LensKey("R")
-    assert manifest["estimator_policy"]["rules"] == RELP_RULES
+    module = _script()
+    assert module.migrate_home(_home, log=lambda _line: None) == 1
+    manifest = json.loads((model_dir(_MODEL) / "lens" / "local" / "r" / "manifest.json").read_text())
+    assert manifest["kind"] == "R"
+    assert manifest["estimator_policy"]["rules"] == module._PRE_FIX_RELP_RULES
+    assert "scores_norm" not in manifest["estimator_policy"]["rules"]
+    assert load_local_lens(_MODEL, "r") is None
 
 
 def test_neuronpedia_binding_is_hashed_from_the_local_cache(_home: Path) -> None:

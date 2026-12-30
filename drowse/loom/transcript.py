@@ -75,7 +75,7 @@ from pathlib import Path
 from typing import Any, Literal, Mapping, cast
 
 from drowse.errors import DrowseError
-from drowse.generation.results import FINISH_REASONS, FinishReason
+from drowse.generation.results import FINISH_REASONS, FinishReasonValue
 from drowse.loom.diff import NodeDiff, node_diff
 from drowse.loom.errors import LoomTreeError
 from drowse.loom.recipe import CastMember, Recipe
@@ -168,7 +168,7 @@ class Turn:
     thinking: str | None = None
     recipe: Recipe | None = None
     readings: dict[str, float] = field(default_factory=dict)
-    finish_reason: FinishReason | None = None
+    finish_reason: FinishReasonValue | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"role": self.role, "text": self.text}
@@ -238,7 +238,7 @@ class Turn:
             thinking=_optional_str(data, "thinking", label),
             recipe=recipe,
             readings=readings,
-            finish_reason=cast("FinishReason | None", finish_reason),
+            finish_reason=cast("FinishReasonValue | None", finish_reason),
         )
 
 

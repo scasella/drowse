@@ -16,6 +16,7 @@ from transformers import (
 )
 
 from drowse.adapters.runtime import AdapterManager
+from drowse.reflex.rules import ReflexSpec
 from drowse.fit.capture import _capture_all_hidden_states
 from drowse.fit.corpus import RESPONSE_MAX_TOKENS, CorpusGenerator
 from drowse.fit.pipeline import dls_load_note
@@ -1359,6 +1360,31 @@ class DrowseSession:
         """
         self._roster.detach(name)
 
+    @contextmanager
+    def reflex_scope(self) -> Iterator[None]:
+        """Reserve the model for a related group of replays or forks."""
+        busy = "cannot replay or fork while another model use is in flight"
+        with self._model_exclusive(busy, phase_msg=busy):
+            self._steering_composer.assert_unsteered()
+            yield
+
+    @property
+    def token_replayer(self) -> TokenReplayer:
+        return self._token_replay
+
+    @contextmanager
+    def compiler_monitor(self, selector: str) -> Iterator[Monitor]:
+        """A private roster for a fitted teacher. Never author a missing selector."""
+        busy = "cannot compile during another model operation"
+        with self._model_exclusive(busy, phase_msg=busy):
+            self._assert_base_model()
+            manifold = self.monitor.manifolds.get(selector)
+            if manifold is None:
+                profile = self.registry.profiles.get(selector)
+                manifold = (self.registry.fold_probe(selector, profile) if profile is not None
+                            else self.registry.ensure_manifold_loaded(selector))
+            yield Monitor({selector: manifold}, whitener=self.whitener, n_layers=len(self.layers))
+
     def _resolve_probe_manifold(self, selector: str) -> "Manifold":
         """Resolve a probe selector to a loaded :class:`Manifold`.
 
@@ -1795,6 +1821,7 @@ class DrowseSession:
         gen_seat: str = "assistant",
         append_same_role: bool = True,
         system_prompt: str | None | InheritSystemPrompt = INHERIT_SYSTEM_PROMPT,
+        reflexes: Sequence[ReflexSpec] | None = None,
     ) -> RunSet:
         """Blocking generation.
 
@@ -1845,6 +1872,9 @@ class DrowseSession:
                 span. For a one-shot generation, ``append_same_role=True``
                 reuses a matching leaf and treats its existing text as a
                 forced prefix; fan-out retains sibling branches.
+            reflexes: optional host controls, evaluated after each accepted
+                token. A pause settles the prefix. Resume with fork_from_token
+                using the event position and token_id.
             append_same_role: coalesce a one-shot bare generation into a leaf
                 with the same structural role and role label. Disable for
                 specialist operations whose contract requires a new sibling.
@@ -1856,6 +1886,8 @@ class DrowseSession:
         if n < 1:
             raise GenerationRequestError(f"n must be >= 1, got {n}")
         if n != 1:
+            if reflexes:
+                raise GenerationRequestError("Reflex generation requires n=1")
             return self._batch.fan(
                 input, n=n, steering=steering, sampling=sampling,
                 stateless=stateless, raw=raw, thinking=thinking,
@@ -1876,6 +1908,7 @@ class DrowseSession:
             gen_seat=gen_seat,
             system_prompt=system_prompt,
             append_same_role=append_same_role,
+            reflexes=reflexes,
         )
         node_id = None if stateless else self.tree.active_node_id
         return RunSet([result], node_ids=[node_id], kind="generation")
@@ -1898,6 +1931,7 @@ class DrowseSession:
         gen_seat: str = "assistant",
         append_same_role: bool = True,
         system_prompt: str | None | InheritSystemPrompt = INHERIT_SYSTEM_PROMPT,
+        reflexes: Sequence[ReflexSpec] | None = None,
     ) -> GenerationStream:
         """Streaming generation.  See :meth:`generate` for kwargs.
 
@@ -1924,6 +1958,7 @@ class DrowseSession:
             input,
             live_scores=live_scores,
             live_readouts=live_readouts,
+            reflexes=reflexes,
             steering=steering,
             sampling=sampling,
             stateless=stateless,

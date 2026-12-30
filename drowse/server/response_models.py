@@ -37,7 +37,7 @@ from pydantic import ConfigDict
 from typing_extensions import NotRequired, TypedDict
 
 from drowse.adapters.runtime import AdapterInfo
-from drowse.generation.results import FinishReason
+from drowse.generation.results import FinishReasonValue
 from drowse.readout.measurements import Measurements
 
 #: Response-model config for shapes whose payload is produced outside this
@@ -331,7 +331,7 @@ class LoomNodeJSON(TypedDict):
     aggregate_readings: dict[str, float]
     aggregate_measurements: Measurements | None
     applied_steering: str | None
-    finish_reason: FinishReason | None
+    finish_reason: FinishReasonValue | None
     starred: bool
     notes: str
     created_at: float
@@ -1453,3 +1453,37 @@ class AdapterList(TypedDict):
 class AdapterComparison(TypedDict):
     left: str
     right: str
+
+
+class CompiledRule(TypedDict):
+    bias: float
+    weights: dict[str, float]
+    heldout_r2: float | None
+    heldout_spearman: float | None
+    heldout_auroc: float | None
+    microseconds_per_doc: float
+    speedup_vs_teacher: float
+
+
+class CompileResponse(TypedDict):
+    format_version: int
+    model: str
+    selector: str
+    domain: str
+    seed: int
+    train_count: int
+    heldout_indices: list[int]
+    label_source: str
+    teacher_auroc: float | None
+    teacher_microseconds_per_doc: float
+    layers: list[int]
+    tier1: CompiledRule
+    tier2: CompiledRule
+    tier2_input: str
+    fidelity_threshold: float
+    fidelity_metric: str
+    fidelity: float | None
+    tier1_saturated: bool
+    boundary: str
+    sha256: str
+    sources: dict[str, str]

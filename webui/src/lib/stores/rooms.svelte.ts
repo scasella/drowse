@@ -54,6 +54,7 @@ export const ROOM_SECTIONS: Partial<Record<Room, readonly RoomSection[]>> = {
     { value: "combine", label: "Combine", drawer: "manifold_merge", does: "Combine probes", keywords: "merge union corpora concepts response controls" },
     { value: "templates", label: "Templates", drawer: "template_lab", does: "Test a prompt template", keywords: "templates score completion slot restricted choice" },
     { value: "roles", label: "Roles", drawer: "cast", does: "Set up a role", keywords: "roles cast speaker behavior guidance" },
+    { value: "compile", label: "Compile", drawer: null, does: "Distill a probe into a scanner", keywords: "compile guard distill code prose trace Python JavaScript" },
     { value: "adapters", label: "Adapters", drawer: null, does: "Inspect LoRA adapters", keywords: "adapter weights audit compare collision leakage" },
     { value: "saes", label: "SAEs", drawer: null, does: "Fetch or train an SAE", keywords: "sparse autoencoder features saelens fetch train" },
   ],
@@ -69,6 +70,7 @@ export const ROOM_SECTIONS: Partial<Record<Room, readonly RoomSection[]>> = {
  *  catalog, which needs a runtime that reads units. */
 export function sectionShown(row: RoomSection): boolean {
   const client = getRuntimeClient();
+  if (row.value === "compile") return !!client.compiler;
   if (row.value === "adapters") return !!client.adapters;
   if (row.drawer === null) return row.value !== "units" || unitReadsAvailable(client);
   if (client.mode === "http" && row.drawer === "local_runtime") return false;

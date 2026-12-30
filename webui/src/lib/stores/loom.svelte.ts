@@ -314,7 +314,7 @@ export function syncChatLogFromTree(preserveLiveTokens = true): void {
         // never delivered (a lagging client's dropped frames).
         if (loomTree.pendingNodeId === nid && genStatus.active && node.finish_reason === null) {
           genStatus.tokensSoFar += catchUpStreamingRows(prev, node);
-        } else if (node.finish_reason !== null || (prev.tokens?.length ?? 0) === 0) {
+        } else if (node.recipe === null || node.finish_reason !== null || (prev.tokens?.length ?? 0) === 0) {
           const fromNode = nodeToTurn(node);
           if (fromNode.tokens || fromNode.thinkingTokens) {
             prev.tokens = fromNode.tokens;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProbeHistory from "../panels/rack/ProbeHistory.svelte";
   import { MorphText } from "@stdlogits/logprob";
   // A selected probe, in the Inspector (``openDrawer("probe_inspector", { name })``; the crumbs
   // carry the close). Its name and facts; its reading token by token (a scrubbable trace) and layer
@@ -235,6 +236,9 @@
       </div>
     </div>
 
+    {#if geo && runtimeClient.compiler}
+      {#key probeName}<ProbeHistory name={probeName} />{/key}
+    {/if}
     {#if geo && runtimeClient.verify}
       {#key probeName}<NullTest probe={geo} selector={entry?.request.selector || geo.manifold} />{/key}
     {/if}

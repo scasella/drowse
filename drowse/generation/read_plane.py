@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import torch
@@ -221,11 +222,16 @@ class ReadPlane:
         live_sae_active: bool,
         final_probe_aggregate: bool,
         capture_prompt: bool,
+        reflex_probes: frozenset[str] = frozenset(),
     ) -> ReadDemand:
         """This generation's :class:`ReadDemand` (see
         :func:`~drowse.readout.planner.resolve_read_demand`)."""
+        gates = self.resolve_gates()
+        if reflex_probes:
+            gates = replace(gates, monitor_keys=gates.monitor_keys | reflex_probes,
+                            monitor_probes=gates.monitor_probes | reflex_probes)
         return resolve_read_demand(
-            self.resolve_gates(),
+            gates,
             want_hidden=want_hidden,
             live_scores_on=live_scores_on,
             has_monitor_probes=has_monitor_probes,

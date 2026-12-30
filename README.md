@@ -894,6 +894,92 @@ including stateless calls. Reset it between independent conversations or call
 banks only. `save_state` and `load_state` transfer those banks, so use the
 same model and sidecar weights on the receiving end.
 
+### Compile a probe and monitor a conversation
+
+Use **Artifacts → Compile** or pass a fitted geometry selector and one
+document per line. For multiline examples, use a JSON array of strings.
+
+```bash
+drowse manifold compile MODEL SELECTOR --texts corpus.json --domain code --out-dir guard
+python guard/scanner.py < example.py
+node --input-type=module -e 'import score from "./guard/scanner.mjs"; console.log(score("x = 1"))'
+```
+
+`compile_probe_out(session, selector, texts, labels=labels)` in
+`drowse.compile_out` pools the last content token of each document. It reads
+axis zero over fitted layers in the middle half of the model, using the
+closest fitted layer if necessary. Call `emit(report, directory)` to save
+both scanners and `guard.json`. The JSON digest covers the report without
+`sha256`, encoded by Python's `json.dumps` with sorted keys and compact
+separators. The bias counts toward the weight budget.
+
+Tier 1 uses text alone. Code features use a reduced indentation-based
+statement tree shared by the two scanners. It can read fragments and
+doesn't implement Python's full string and continuation grammar. Tier 2
+takes precomputed whitened `subspace_coords_per_layer` entries keyed by
+`L{layer}.{axis}`, with zero-based axes. Its timing excludes the encoder.
+Both rules predict the teacher score. With binary labels and a teacher
+AUROC above chance, the saturation test uses the ratio of scanner to
+teacher AUROC. Otherwise it uses held-out R². Without labels, AUROC measures
+agreement with the training-median split. A saturated scanner fell short
+or had undefined fidelity. Check the reported metrics before using either
+rule on another corpus.
+
+```python
+from drowse.reflex import ReflexSpec, backfill_probe_on_path, generate_with_reflex
+
+name = session.add_probe("confident.uncertain")
+backfill_probe_on_path(session, name, session.tree.active_node_id, max_nodes=8)
+runs = generate_with_reflex(
+    session, "Explain your assumptions.",
+    reflexes=[ReflexSpec("branch_on_doubt", probe=name, threshold=-0.3, k=2)],
+)
+print(runs.first.reflex_events, runs.metrics)
+```
+
+**Backfill thread** replays recent turns with token records. Generated turns
+use the exact LoRA adapters and settings recorded in their recipes. Keep
+those adapters loaded, even if disabled. The report lists skipped node IDs
+in `skipped` and gives a reason for each in `skip_reasons`, including
+`adapter_mismatch` for missing or changed adapters. Authored captures have
+no adapter receipt and replay on base weights.
+
+**Confabulation Divergence** compares the selected
+reply's recorded sampler probabilities with a sigmoid of the probe score.
+Use an axis where higher scores indicate more confidence. A flagged span
+is a reason to inspect the reply, not evidence of a factual error. Missing
+probabilities leave gaps. Span indices refer to visible rows, end exclusive.
+
+`session.generate` and `session.generate_stream` accept the same
+`reflexes` argument. `anti_collapse` counts duplicate trigrams in a sliding
+window and checks sampler entropy in nats. Greedy sampling has zero entropy.
+Set `entropy_floor=0` to use repetition alone, or `action="pulse"` to change
+the temperature for one step. A doubt rule uses the probe threshold unless
+`divergence_threshold` selects the probability gap. `branch_on_doubt` stops
+at the triggering token. The helper above returns the prefix first, then
+its scored Loom siblings. `verify_pause` also settles the prefix and emits a
+`reflex_pause` WebSocket frame. After review, resume a stateful chat as a
+sibling with `session.fork_from_token(node_id, event["position"], event["token_id"])`.
+Positions are zero-based raw decode indices. WebSocket and WebMCP accept
+up to 16 rules for a single reply, either `anti_collapse` or `verify_pause`.
+Use `drowse_start_generation` with `verify_pause` and then `drowse_fork_token`
+in WebMCP. For automatic branching use Python's `generate_with_reflex`.
+
+```bash
+drowse experiment reflex MODEL "Explain your assumptions." --reflex anti_collapse -o thread.json
+drowse experiment backfill MODEL SELECTOR thread.json -o scored.json
+```
+
+The HTTP runtime accepts `selector` and `texts` at `POST /drowse/v1/compile/distill`.
+Supply 4–2,048 documents of up to 65,536 characters each and, optionally,
+one binary label per document. The `max_weights` budget ranges from 1 to 256
+and defaults to 12.
+
+Use `POST /drowse/v1/probes/{name}/backfill` with an optional
+`leaf_node_id` and `max_nodes` in a JSON object, and
+`POST /drowse/v1/reflex/divergence` with `node_id` and `probe_name`. Supply
+`p_token` to use explicit confidence values aligned to visible rows.
+
 ## Model support
 
 Drowse has end-to-end tested paths for:

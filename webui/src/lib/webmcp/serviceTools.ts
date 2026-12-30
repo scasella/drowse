@@ -297,6 +297,31 @@ export function createServiceTools(): AppTool[] {
   return [
     ...memoryTools(),
     ...adapterTools(),
+    tool({ name: "drowse_compile_probe", group: "artifacts", services: ["compiler.distill"], readOnly: true,
+      available: ctx => ctx.runtime?.compiler ? null : "This runtime cannot distill probes.",
+      description: "Fit a scanner and compact coordinate rule from a geometry teacher. Returns held-out metrics, saturation and source.",
+      inputSchema: objectSchema({ selector: name, domain: choices("auto", "code", "trace", "prose"),
+        texts: { type: "array", items: text("Document", 65536), minItems: 4, maxItems: 2048 },
+        labels: { type: "array", items: integer(0, 1), minItems: 4, maxItems: 2048 }, seed: integer(), holdout_frac: number,
+        max_weights: integer(1, 256), fidelity_threshold: number }, ["selector", "texts"]),
+      execute(input, ctx) {
+        ctx.assertWorkspaceIdle?.();
+        return runtime(ctx).compiler!.distill(request(input));
+      } }),
+    tool({ name: "drowse_backfill_probe", group: "analysis", services: ["compiler.backfill"], consequential: true,
+      available: ctx => ctx.runtime?.compiler ? null : "Probe backfill unavailable.",
+      description: "Replay an attached geometry probe on recent Loom turns and update their saved readings.",
+      inputSchema: objectSchema({ name, leaf_node_id: name, max_nodes: integer(1, 128) }, ["name"]),
+      execute(input, ctx) {
+        ctx.assertWorkspaceIdle?.();
+        return runtime(ctx).compiler!.backfill(input.name as string, request(input, ["name"]));
+      } }),
+    tool({ name: "drowse_probe_divergence", group: "analysis", services: ["compiler.divergence"], readOnly: true,
+      available: ctx => ctx.runtime?.compiler ? null : "Divergence unavailable.",
+      description: "Compare visible token probabilities with an oriented probe. Returns half-open spans, not truth labels.",
+      inputSchema: objectSchema({ node_id: name, probe_name: name, mu: number, sigma: number,
+        conf_floor: number, doubt_ceiling: number, p_token: { type: "array", items: nullable(number) } }, ["node_id", "probe_name"]),
+      execute: (input, ctx) => runtime(ctx).compiler!.divergence(request(input)) }),
     tool({ name: "drowse_list_sessions", group: "models", services: ["sessions.list"], surfaces: ["session_admin"], readOnly: true,
       description: "List the server's session inventory with model and device details. This dashboard targets the default session; this action does not switch sessions or return credentials.",
       inputSchema: objectSchema(pagination), execute: async (input, context) => page((await runtime(context).sessions.list()).sessions.map((item) => ({ id: item.id, model_id: item.model_id, device: item.device, dtype: item.dtype, created: item.created, profiles: item.profiles.length, probes: item.probes.length, history_length: item.history_length })), input) }),

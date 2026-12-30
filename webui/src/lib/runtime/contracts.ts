@@ -1,4 +1,5 @@
 import type {
+  CompileResponse, BackfillReport, DivergenceReport,
   MemoryStatus, StateExport, ReplayParity, TransplantResult,
   AdapterComparison, AdapterInfo, AdapterList, CollisionReport, LeakageReport, WeightAudit,
   AuditTicketJSON, WitnessSealJSON, WitnessVerificationJSON, WitnessReplayJSON, AttestationJSON, ModelXRayJSON,
@@ -761,6 +762,14 @@ export interface RuntimeWitnessService {
 
 export type AdapterOptions = Partial<Pick<AdapterInfo, "scale" | "enabled" | "layers" | "sites" | "positions">>;
 type AdapterMatrices = number[][] | Record<string, number[][]>;
+export interface RuntimeCompilerService {
+  distill(body: { selector: string; texts: string[]; labels?: number[]; domain?: "auto" | "code" | "trace" | "prose";
+    seed?: number; holdout_frac?: number; max_weights?: number; fidelity_threshold?: number }): Promise<CompileResponse>;
+  backfill(name: string, body: { leaf_node_id?: string; max_nodes?: number }): Promise<BackfillReport>;
+  divergence(body: { node_id: string; probe_name: string; mu?: number; sigma?: number;
+    conf_floor?: number; doubt_ceiling?: number; p_token?: (number | null)[] }): Promise<DivergenceReport>;
+}
+
 export interface RuntimeAdapterService {
   list(): Promise<AdapterList>;
   load(body: AdapterOptions & { path: string; name?: string; mlx_scale?: number }): Promise<AdapterInfo>;
@@ -794,6 +803,7 @@ export interface RuntimeMemoryService {
 
 export interface RuntimeClient {
   readonly memory?: RuntimeMemoryService;
+  readonly compiler?: RuntimeCompilerService;
   readonly adapters?: RuntimeAdapterService;
   readonly witness?: RuntimeWitnessService;
   readonly verify?: RuntimeVerifyService;
@@ -811,6 +821,7 @@ export interface RuntimeClient {
 
 export interface RuntimeServiceMap {
   memory: RuntimeMemoryService;
+  compiler: RuntimeCompilerService;
   adapters: RuntimeAdapterService;
   witness: RuntimeWitnessService;
   verify: RuntimeVerifyService;
@@ -827,6 +838,7 @@ export type RuntimeServiceName = keyof RuntimeServiceMap;
 
 export const RUNTIME_SERVICE_METHODS = Object.freeze({
   memory: Object.freeze({ status: true, parity: true, transplant: true, attach: true, reset: true, export: true }),
+  compiler: Object.freeze({ distill: true, backfill: true, divergence: true }),
   adapters: Object.freeze({ list: true, load: true, update: true, unload: true, audit: true, compare: true, collide: true, leakage: true }),
   witness: Object.freeze({ seal: true, openAudit: true, verify: true, replay: true, sign: true, xray: true }),
   verify: Object.freeze({ envelope: true, nullTest: true, counterbalanced: true }),

@@ -33,7 +33,7 @@ from drowse.generation.decode import (
 )
 from drowse.generation.finalize import MIN_ELAPSED_FOR_RATE, FinalReads
 from drowse.generation.prefix_cache import PREFIX_CACHE_MIN_TOKENS
-from drowse.generation.results import FinishReason, GenerationResult, RunSet
+from drowse.generation.results import FinishReasonValue, GenerationResult, RunSet
 from drowse.generation.sampling import (
     INHERIT_SYSTEM_PROMPT,
     InheritSystemPrompt,
@@ -199,7 +199,7 @@ def trim_generated(
     pad_id: int,
     max_new_tokens: int,
     cancelled: bool = False,
-) -> tuple[list[int], FinishReason]:
+) -> tuple[list[int], FinishReasonValue]:
     """One HF output row as ``(generated_ids, finish_reason)``.
 
     Cuts at the first EOS (``"stop"``).  A row with no EOS ends in ``"length"``
@@ -209,7 +209,7 @@ def trim_generated(
     """
     raw_ids = [int(tok) for tok in row.detach().to("cpu").tolist()]
     tokens: list[int] = []
-    finish_reason: FinishReason = "length"
+    finish_reason: FinishReasonValue = "length"
     for token_id in raw_ids:
         if token_id in eos_ids:
             finish_reason = "stop"

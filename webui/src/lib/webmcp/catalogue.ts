@@ -39,6 +39,7 @@ export const INTERFACE_CATALOGUE = {
 
 export const INTERFACE_FAMILIES: Record<string, CoverageEntry> = {
   memory: exposed("drowse_memory_status", "drowse_memory_parity", "drowse_memory_transplant", "drowse_memory_attach", "drowse_memory_reset", "drowse_memory_export"),
+  compiler: exposed("drowse_compile_probe", "drowse_backfill_probe", "drowse_probe_divergence"),
   adapters: exposed("drowse_adapter_list", "drowse_adapter_load", "drowse_adapter_update", "drowse_adapter_unload", "drowse_adapter_audit", "drowse_adapter_compare", "drowse_adapter_collide", "drowse_adapter_leakage"),
   witness: exposed("drowse_witness_seal", "drowse_witness_open_audit", "drowse_witness_verify", "drowse_witness_replay", "drowse_witness_sign", "drowse_run_envelope", "drowse_run_null_test", "drowse_run_xray"),
   public_pages: exposed("drowse_about", "drowse_open_page", "drowse_set_theme"),
@@ -108,6 +109,10 @@ export const RUNTIME_SERVICE_CATALOGUE = {
     status: exposed("drowse_memory_status"), parity: exposed("drowse_memory_parity"),
     transplant: exposed("drowse_memory_transplant"), attach: exposed("drowse_memory_attach"),
     reset: exposed("drowse_memory_reset"), export: exposed("drowse_memory_export"),
+  },
+  compiler: {
+    distill: exposed("drowse_compile_probe"), backfill: exposed("drowse_backfill_probe"),
+    divergence: exposed("drowse_probe_divergence"),
   },
   adapters: {
     list: exposed("drowse_adapter_list"), load: exposed("drowse_adapter_load"), update: exposed("drowse_adapter_update"),

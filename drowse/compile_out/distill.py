@@ -1,0 +1,272 @@
+"""Fit sparse guards to a frozen geometry probe, keeping the test set sealed."""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import math
+import random
+import time
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from statistics import median
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import torch
+
+from drowse.loom.replay import capture_pooled, ReplaySegment
+from drowse.model.tokens import last_content_index
+from .errors import CompileError
+from .features import features, linear
+
+if TYPE_CHECKING:
+    from drowse.session.session import DrowseSession
+
+
+@dataclass(frozen=True)
+class Rule:
+    bias: float
+    weights: dict[str, float]
+    heldout_r2: float | None
+    heldout_spearman: float | None
+    heldout_auroc: float | None
+    microseconds_per_doc: float
+    speedup_vs_teacher: float
+
+    def score(self, row: dict[str, float]) -> float:
+        return linear(row, self.bias, self.weights)
+
+
+@dataclass(frozen=True)
+class CompileReport:
+    model: str
+    selector: str
+    domain: str
+    seed: int
+    train_count: int
+    heldout_indices: list[int]
+    label_source: str
+    teacher_auroc: float | None
+    teacher_microseconds_per_doc: float
+    layers: list[int]
+    tier1: Rule
+    tier2: Rule
+    fidelity_threshold: float
+    fidelity_metric: str
+    fidelity: float | None
+    tier1_saturated: bool
+    boundary: str
+    tier2_input: str = "Precomputed Monitor.subspace_coords_per_layer as L{layer}.{axis}. Timing excludes encoder."
+    format_version: int = 1
+
+    def score(self, text: str) -> float:
+        return self.tier1.score(features(text, self.domain))
+
+    def to_dict(self) -> dict[str, Any]:
+        receipt = asdict(self)
+        data = json.dumps(receipt, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return {**receipt, "sha256": hashlib.sha256(data.encode()).hexdigest()}
+
+
+def _domain(train: list[str]) -> str:
+    code = trace = 0
+    for text in train:
+        signals = features(text, "trace")
+        if signals["tools"] or signals["turns"] >= 2:
+            trace += 1
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        code += any(
+            isinstance(
+                node,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.If,
+                    ast.For,
+                    ast.While,
+                    ast.Try,
+                    ast.Assign,
+                    ast.ClassDef,
+                    ast.Raise,
+                ),
+            )
+            for node in ast.walk(tree)
+        )
+    if code * 2 >= len(train):
+        return "code"
+    return "trace" if trace * 2 >= len(train) else "prose"
+
+
+@torch.inference_mode()
+def _teacher(
+    host: DrowseSession, selector: str, texts: Sequence[str]
+) -> tuple[list[float], list[dict[str, float]], list[int], float]:
+    scores: list[float] = []
+    coords: list[dict[str, float]] = []
+    with host.compiler_monitor(selector) as monitor, monitor.subspace_coords_emitted():
+        n = len(host.layers)
+        fitted = sorted(monitor.probe_layers())
+        if not fitted:
+            raise CompileError("Select a teacher with at least one fitted layer")
+        # Middle half of the network, or nearest available fit for sparse probes.
+        layers = [i for i in fitted if n / 4 <= i + 0.5 <= 3 * n / 4]
+        if not layers:
+            layers = [min(fitted, key=lambda i: abs(i + 0.5 - n / 2))]
+        start = time.perf_counter_ns()
+        for text in texts:
+            tokens = host.tokenizer.encode(text)
+            if not tokens:
+                raise CompileError("A document encoded to no tokens")
+            ids = torch.tensor([tokens], device=host.device)
+            hidden = capture_pooled(
+                host.model,
+                host.layers,
+                ids,
+                layer_indices=layers,
+                pool_index=last_content_index(tokens, host.tokenizer),
+                segments=[ReplaySegment(0, len(tokens), False, 0)],
+                steering=None,
+            )
+            reading = monitor.score_single_token(hidden)[selector]
+            if not reading.coords or not reading.subspace_coords_per_layer:
+                raise CompileError("Teacher returned no geometry coordinates")
+            scores.append(reading.coords[0])
+            coords.append(
+                {
+                    f"L{i}.{j}": v
+                    for i, values in reading.subspace_coords_per_layer.items()
+                    for j, v in enumerate(values)
+                }
+            )
+        micros = (time.perf_counter_ns() - start) / 1000 / len(texts)
+    return scores, coords, layers, micros
+
+
+def _fit(rows: list[dict[str, float]], y: np.ndarray, cap: int) -> tuple[float, dict[str, float]]:
+    """Orthogonal matching pursuit. Fold train-only centering/scaling into the rule."""
+    keys = list(rows[0])
+    X = np.array([[row[k] for k in keys] for row in rows], dtype=float)
+    mu, sigma = X.mean(0), X.std(0)
+    sigma[sigma == 0] = 1
+    Z = (X - mu) / sigma
+    target = residual = y - y.mean()
+    chosen: list[int] = []
+    weights: dict[str, float] = {}
+    bias = float(y.mean())
+    for _ in range(min(cap - 1, len(keys), len(rows) - 1)):
+        correlation = np.abs(Z.T @ residual)
+        correlation[chosen] = 0
+        i = int(correlation.argmax())
+        if correlation[i] <= 1e-10 * np.linalg.norm(target):
+            break
+        chosen.append(i)
+        design = Z[:, chosen]
+        coef = np.linalg.lstsq(design, target, rcond=1e-9)[0]
+        residual = target - design @ coef
+        w = coef / sigma[chosen]
+        bias = float(y.mean() - w @ mu[chosen])
+        weights = {keys[j]: float(v) for j, v in zip(chosen, w, strict=True)}
+    return bias, weights
+
+
+def _ranks(x: np.ndarray) -> np.ndarray:
+    _, inv, counts = np.unique(x, return_inverse=True, return_counts=True)
+    return (counts.cumsum() - (counts - 1) / 2)[inv]
+
+
+def _auc(scores: np.ndarray, labels: np.ndarray) -> float | None:
+    n = int(labels.sum())
+    if not 0 < n < len(scores):
+        return None
+    return float((_ranks(scores)[labels].sum() - n * (n + 1) / 2) / (n * (len(scores) - n)))
+
+
+def _valid_document(text: object) -> bool:
+    return isinstance(text, str) and bool(text.strip())
+
+
+def compile_probe_out(
+    host: DrowseSession,
+    selector: str,
+    texts: Sequence[str],
+    *,
+    labels: Sequence[int] | None = None,
+    domain: str = "auto",
+    holdout_frac: float = 0.3,
+    seed: int = 0,
+    max_weights: int = 12,
+    fidelity_threshold: float = 0.88,
+) -> CompileReport:
+    if domain not in ("auto", "code", "trace", "prose") or not selector.strip():
+        raise CompileError("Expected a geometry selector and domain auto, code, trace or prose")
+    if isinstance(texts, str) or len(texts) < 4 or not all(map(_valid_document, texts)):
+        raise CompileError("Supply at least four nonempty documents")
+    if not 0 < holdout_frac < 1 or not 0 <= fidelity_threshold <= 1 or type(max_weights) is not int or max_weights < 1:
+        raise CompileError("Invalid holdout fraction, fidelity threshold or weight budget")
+    if labels is not None and (len(labels) != len(texts) or any(v not in (0, 1) for v in labels)):
+        raise CompileError("Supply one binary label per document")
+    indices = list(range(len(texts)))
+    random.Random(seed).shuffle(indices)
+    cut = min(len(indices) - 2, max(2, round(len(indices) * holdout_frac)))
+    test, train = indices[:cut], indices[cut:]
+    if domain == "auto":
+        domain = _domain([texts[i] for i in train])
+    scores, coords, layers, teacher_us = _teacher(host, selector, texts)
+    if not all(math.isfinite(s) for s in scores) or any(not all(map(math.isfinite, r.values())) for r in coords):
+        raise CompileError("Non-finite teacher readings")
+    y = np.asarray(scores, dtype=float)
+    actual = y[test]
+    binary = np.asarray(labels, dtype=bool)[test] if labels is not None else actual > median(y[train])
+    teacher_auc = _auc(actual, binary)
+
+    def distill(surface: bool) -> Rule:
+        def row(i: int) -> dict[str, float]:
+            return features(texts[i], domain) if surface else coords[i]
+
+        bias, weights = _fit([row(i) for i in train], y[train], max_weights)
+        start = time.perf_counter_ns()
+        predictions = [linear(row(i), bias, weights) for i in test]
+        elapsed = max(1, time.perf_counter_ns() - start) / 1000 / len(test)
+        pred = np.asarray(predictions)
+        denom = np.sum((actual - actual.mean()) ** 2)
+        r2 = float(1 - np.sum((actual - pred) ** 2) / denom) if denom else None
+        rho = float(np.corrcoef(_ranks(actual), _ranks(pred))[0, 1]) if np.ptp(actual) and np.ptp(pred) else None
+        return Rule(bias, weights, r2, rho, _auc(pred, binary), elapsed, teacher_us / elapsed)
+
+    tier1, tier2 = distill(True), distill(False)
+    if labels is not None and teacher_auc is not None and teacher_auc > 0.5 and tier1.heldout_auroc is not None:
+        metric, fidelity = "AUROC ratio", tier1.heldout_auroc / teacher_auc
+    else:
+        metric, fidelity = "R²", tier1.heldout_r2
+    saturated = fidelity is None or fidelity < fidelity_threshold
+    boundary = (
+        "Constant held-out teacher scores leave fidelity undefined."
+        if fidelity is None
+        else f"Surface features fell below the requested {metric} threshold. Keep the encoder and inspect Tier 2."
+        if saturated
+        else "Threshold met on this holdout only. Validate on new sources before deployment."
+    )
+    return CompileReport(
+        host.model_id,
+        selector,
+        domain,
+        seed,
+        len(train),
+        test,
+        "binary" if labels is not None else "training median",
+        teacher_auc,
+        teacher_us,
+        layers,
+        tier1,
+        tier2,
+        fidelity_threshold,
+        metric,
+        fidelity,
+        saturated,
+        boundary,
+    )

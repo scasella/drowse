@@ -313,6 +313,12 @@ export const apiMemory: import("./runtime/contracts").RuntimeMemoryService = {
   export: () => request(MEMORY + "/sidecar/export", jsonBody({})),
 };
 
+export const apiCompiler: import("./runtime/contracts").RuntimeCompilerService = {
+  distill: body => request("/drowse/v1/compile/distill", jsonBody(body)),
+  backfill: (name, body) => request("/drowse/v1/probes/" + encodeURIComponent(name) + "/backfill", jsonBody(body)),
+  divergence: body => request("/drowse/v1/reflex/divergence", jsonBody(body)),
+};
+
 const ADAPTERS = "/drowse/v1/adapters";
 export const apiAdapters: import("./runtime/contracts").RuntimeAdapterService = {
   list: () => request(ADAPTERS),

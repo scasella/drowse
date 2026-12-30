@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from drowse.server.adapter_routes import register_adapter_routes
 from drowse.server.compat.ollama import register_ollama_routes
 from drowse.server.compat.openai import register_openai_routes
+from drowse.server.compiler_routes import register_compiler_routes
 from drowse.server.errors import install_error_handlers
 from drowse.server.instrument_routes import register_instrument_routes
 from drowse.server.manifold_routes import register_manifold_routes
@@ -72,6 +73,7 @@ def create_app(
     for register in (
         register_operation_routes,
         register_adapter_routes,
+        register_compiler_routes,
         register_manifold_routes,
         register_memory_routes,
         register_template_routes,

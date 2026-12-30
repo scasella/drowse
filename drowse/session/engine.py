@@ -34,7 +34,7 @@ import logging
 import queue
 import threading
 import time
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
@@ -60,6 +60,7 @@ from drowse.generation.sampling import (
     SamplingConfig,
 )
 from drowse.memory.register_sidecar import RegisterSidecar
+from drowse.reflex.rules import ReflexSpec, ReflexError
 from drowse.model.static_cache import make_static_cache
 from drowse.generation.token_callback import (
     TokenCallback,
@@ -853,6 +854,7 @@ class GenerationEngine:
         input: Any,
         *,
         on_token: "TokenSink | None" = None,
+        reflexes: Sequence[ReflexSpec] | None = None,
         **call: Any,
     ) -> GenerationResult:
         """Run one generation; ``call`` takes :meth:`resolve_call`'s kwargs.
@@ -863,6 +865,9 @@ class GenerationEngine:
         """
         session = self._session
         with self.transaction() as txn:
+            reflex_probes = frozenset(r.probe for r in reflexes if r.probe) if reflexes else frozenset()
+            if reflex_probes and not reflex_probes.issubset(session.monitor.probe_names):
+                raise ReflexError("Attach the requested geometry probe before using a reflex")
             spec = self.resolve_call(input, **call)
             steering_obj = spec.steering_obj
             steered_obj = (
@@ -927,6 +932,7 @@ class GenerationEngine:
             authored, demand = self._plan_reads(
                 spec, plan,
                 assistant_node_id=assistant_node_id,
+                reflex_probes=reflex_probes,
                 use_thinking=use_thinking,
             )
             session.events.emit(
@@ -973,6 +979,7 @@ class GenerationEngine:
                         or plan.perplexity_requested
                     ),
                     authored_capture=authored,
+                    reflexes=reflexes,
                 )
             finally:
                 self._reads.end()
@@ -1013,6 +1020,7 @@ class GenerationEngine:
         *,
         assistant_node_id: str | None,
         use_thinking: bool,
+        reflex_probes: frozenset[str] = frozenset(),
     ) -> "tuple[AuthoredPromptCapture | None, ReadDemand]":
         """This generation's authored-prefill capture policy and read demand.
 
@@ -1047,6 +1055,7 @@ class GenerationEngine:
             live_sae_active=plan.sae,
             final_probe_aggregate=spec.return_probe_readings,
             capture_prompt=authored is not None,
+            reflex_probes=reflex_probes,
         )
         return authored, demand
 
@@ -1068,6 +1077,7 @@ class GenerationEngine:
         use_thinking: bool,
         want_perplexity: bool,
         authored_capture: "AuthoredPromptCapture | None" = None,
+        reflexes: Sequence[ReflexSpec] | None = None,
     ) -> tuple[list[int], float]:
         """Run the decode loop once capture and steering are installed.
 
@@ -1098,6 +1108,7 @@ class GenerationEngine:
         hit = None
         if (
             self.prefix_cache
+            and not reflexes
             and self.sidecar is None
             and not spec.want_hidden
             and not use_thinking
@@ -1126,7 +1137,7 @@ class GenerationEngine:
             start = time.monotonic()
             gating_callback = (
                 reads.gate_score_callback()
-                if composer.steering_needs_probe_gating()
+                if composer.steering_needs_probe_gating() or (reflexes and any(r.probe for r in reflexes))
                 else None
             )
             use_static_cache = static_eligible and (hit is None or hit.static)
@@ -1197,6 +1208,7 @@ class GenerationEngine:
                     steering_active=bool(steering.hooks or steering.unit_hooks or uses_offsets),
                     want_perplexity=want_perplexity,
                     traits=session.chat_traits,
+                    reflexes=reflexes,
                 )
             commit = self.state.finish_reason != "cancelled" and not self.state.is_stop_requested()
             return generated_ids, time.monotonic() - start

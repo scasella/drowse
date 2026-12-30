@@ -424,6 +424,40 @@ class TokenReplayer:
             ends_prompt=forward.ends_prompt, gate=forward.gate,
         )
 
+    def capture_rows(
+        self, forward: ReplayForward, model: nn.Module, layers: nn.ModuleList,
+        selected: Sequence[int],
+    ) -> dict[int, torch.Tensor]:
+        """Capture the producing rows of a whole turn in one segmented replay.
+
+        Keep only the requested turn, dropping all earlier prompt rows. Called
+        inside forward() so the recorded steering and gate reads are active.
+        """
+        window = ReplayWindow()
+        blocks: dict[int, list[torch.Tensor]] = {layer: [] for layer in selected}
+        terminal = max(selected)
+        spans = forward.spans()
+
+        def hook_for(layer: int) -> Callable[..., None]:
+            def hook(_module: nn.Module, _args: Any, output: Any) -> None:
+                hidden = output if isinstance(output, torch.Tensor) else output[0]
+                for first, stop, at in spans:
+                    lo, hi = max(at, window.start), min(at + stop - first, window.stop)
+                    if lo < hi:
+                        blocks[layer].append(hidden[0, lo-window.start:hi-window.start].clone())
+                if window.final and layer == terminal:
+                    raise _ReplayStop()
+            return hook
+
+        handles = [layers[i].register_forward_hook(hook_for(i)) for i in selected]
+        try:
+            drive_segments(getattr(model, "_orig_mod", model), forward.ids,
+                           self.segments(forward), self._steering, window)
+        finally:
+            for handle in handles:
+                handle.remove()
+        return {i: torch.cat(parts).float() for i, parts in blocks.items() if parts}
+
     def __call__(
         self,
         node_id: str,

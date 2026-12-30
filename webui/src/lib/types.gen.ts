@@ -172,6 +172,13 @@ export interface AuditTicketJSON {
   read_only: boolean;
 }
 
+export interface BackfillReport {
+  node_ids: string[];
+  tokens_updated: number;
+  skipped: string[];
+  skip_reasons: Record<string, string>;
+}
+
 /** ``CastMember.to_dict()`` plus the server-derived ``origin``. */
 export interface CastMemberJSON {
   recipe: RecipeJSON | null;
@@ -237,6 +244,40 @@ export interface CollisionToken {
   probability_drop: number;
 }
 
+export interface CompileResponse {
+  format_version: number;
+  model: string;
+  selector: string;
+  domain: string;
+  seed: number;
+  train_count: number;
+  heldout_indices: number[];
+  label_source: string;
+  teacher_auroc: number | null;
+  teacher_microseconds_per_doc: number;
+  layers: number[];
+  tier1: CompiledRule;
+  tier2: CompiledRule;
+  tier2_input: string;
+  fidelity_threshold: number;
+  fidelity_metric: string;
+  fidelity: number | null;
+  tier1_saturated: boolean;
+  boundary: string;
+  sha256: string;
+  sources: Record<string, string>;
+}
+
+export interface CompiledRule {
+  bias: number;
+  weights: Record<string, number>;
+  heldout_r2: number | null;
+  heldout_spearman: number | null;
+  heldout_auroc: number | null;
+  microseconds_per_doc: number;
+  speedup_vs_teacher: number;
+}
+
 export interface CorrelationData {
   names: string[];
   matrix: Record<string, Record<string, number | null>>;
@@ -286,6 +327,21 @@ export interface DiffTokenSpanJSON {
   b_text: string;
   aligned: boolean;
   reading_deltas: DiffReadingDeltaJSON[];
+}
+
+export interface DivergenceReport {
+  divergence: (number | null)[];
+  spans: DoubtSpan[];
+  mean_divergence: number | null;
+  peak_divergence: number | null;
+  scored_tokens: number;
+  flagged_tokens: number;
+}
+
+export interface DoubtSpan {
+  start: number;
+  end: number;
+  peak_divergence: number;
 }
 
 /** ``GET .../tree/edge-label`` — empty string when the recipes match. */
@@ -609,7 +665,7 @@ export interface LoomNodeDetailJSON {
   aggregate_readings: Record<string, number>;
   aggregate_measurements: MeasurementsEnvelopeJSON | null;
   applied_steering: string | null;
-  finish_reason: "stop" | "length" | "stop_sequence" | "cancelled" | null;
+  finish_reason: "stop" | "length" | "stop_sequence" | "cancelled" | "reflex_stop" | null;
   starred: boolean;
   notes: string;
   created_at: number;
@@ -645,7 +701,7 @@ export interface LoomNodeJSON {
   aggregate_readings: Record<string, number>;
   aggregate_measurements: MeasurementsEnvelopeJSON | null;
   applied_steering: string | null;
-  finish_reason: "stop" | "length" | "stop_sequence" | "cancelled" | null;
+  finish_reason: "stop" | "length" | "stop_sequence" | "cancelled" | "reflex_stop" | null;
   starred: boolean;
   notes: string;
   created_at: number;

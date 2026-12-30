@@ -130,6 +130,7 @@ def finalize_generation(
         steering_alphas=vector_snapshot,
         prompt_tokens=prompt_tokens,
         finish_reason=state.finish_reason,
+        reflex_events=state.reflex_events,
         logprobs=logprobs_list,
         applied_steering=applied_steering,
         hidden_states=reads.hidden_states,

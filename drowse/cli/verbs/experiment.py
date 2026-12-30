@@ -216,6 +216,47 @@ def run_counterbalanced(args: argparse.Namespace) -> None:
         print(f"{key:<22} {value}")
 
 
+def run_backfill(args: argparse.Namespace) -> None:
+    from drowse.loom.tree import LoomTree
+    from drowse.reflex import backfill_probe_on_path
+
+    tree = LoomTree.load(args.tree)
+    with open_session(args) as session:
+        session.restore_tree(tree.to_dict(include_tokens=True))
+        name = session.add_probe(args.selector)
+        report = backfill_probe_on_path(session, name, args.leaf or session.tree.active_node_id,
+                                        max_nodes=args.max_nodes)
+        session.tree.save(args.output)
+    if args.json_output:
+        emit_json(report)
+    else:
+        print(f"Updated {report['tokens_updated']} tokens in {len(report['node_ids'])} turns. Saved {args.output}")
+
+
+def run_reflex(args: argparse.Namespace) -> None:
+    from drowse.reflex import ReflexSpec, generate_with_reflex
+    from drowse.generation.sampling import SamplingConfig
+
+    spec = ReflexSpec(args.reflex, probe=args.probe, threshold=args.threshold, k=args.branches,
+                      patience=args.patience, action=args.action)
+    with open_session(args) as session:
+        if args.probe:
+            session.add_probe(args.probe, as_name=args.probe)
+        runs = generate_with_reflex(session, args.prompt, reflexes=[spec],
+                                    sampling=SamplingConfig(max_tokens=args.max_tokens, seed=args.seed, logprobs=0))
+        if args.output:
+            session.tree.save(args.output)
+    if args.json_output:
+        emit_json(runs.to_dict())
+    else:
+        for row in runs:
+            print(row.text)
+            for event in row.reflex_events:
+                print(event)
+        if runs.metrics:
+            print(runs.metrics)
+
+
 _MAX_TOKENS = "--max-tokens"
 
 GROUP = Verb(
@@ -223,6 +264,15 @@ GROUP = Verb(
     description="Repeatable research runs.",
     verbs=(
         XRAY,
+        Verb("backfill", "Replay a probe on a saved Loom path", run=run_backfill,
+             args=(MODEL, arg("selector"), arg("tree"), arg("--leaf"), arg("--max-nodes", type=positive_int, default=8),
+                   arg("-o", "--output", required=True), MODEL_LOAD, JSON)),
+        Verb("reflex", "Generate with a closed-loop control", run=run_reflex,
+             args=(MODEL, arg("prompt"), arg("--reflex", choices=("anti_collapse", "branch_on_doubt", "verify_pause"),
+                   default="anti_collapse"), arg("--probe"), arg("--threshold", type=float, default=0),
+                   arg("--branches", type=positive_int, default=2), arg("--patience", type=positive_int, default=3),
+                   arg("--action", choices=("stop", "pulse"), default="stop"), arg("--seed", type=int, default=0),
+                   arg(_MAX_TOKENS, type=positive_int, default=128), arg("-o", "--output"), MODEL_LOAD, JSON)),
         Verb(
             "envelope", "Scan coherence limits for one steering selector", run=run_envelope,
             args=(

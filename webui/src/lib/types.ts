@@ -44,7 +44,7 @@ import type {
  *  ``cancelled`` is a reply a Stop or a disconnect cut short; the loom node
  *  records it and the chat marks the reply. */
 export type FinishReason = NonNullable<LoomNodeJSON["finish_reason"]>;
-export const FINISH_REASONS: readonly FinishReason[] = ["stop", "length", "stop_sequence", "cancelled"];
+export const FINISH_REASONS: readonly FinishReason[] = ["stop", "length", "stop_sequence", "cancelled", "reflex_stop"];
 
 // ---------------------------------------------------------- triggers --
 
@@ -503,7 +503,22 @@ export interface WSInputMessage {
   label?: string | null;
 }
 
+export interface ReflexSpec {
+  kind: "anti_collapse" | "verify_pause";
+  probe?: string; threshold?: number; divergence_threshold?: number;
+  mu?: number; sigma?: number; window?: number; repetition_threshold?: number;
+  entropy_floor?: number; patience?: number; action?: "stop" | "pulse"; pulse_temperature?: number;
+}
+
+export interface ReflexEvent {
+  kind: ReflexSpec["kind"] | "branch_on_doubt"; action: "stop" | "pulse" | "reflex_pause" | "branch";
+  position: number; token_id: number; probe_value?: number; prompt_prefix?: string;
+  probe?: string; epistemic_divergence?: number; p_token: number; entropy: number;
+  k?: number; repetition_rate?: number; temperature?: number;
+}
+
 export interface WSGenerateRequest {
+  reflexes?: ReflexSpec[];
   type: "generate";
   request_id?: string;
   system_prompt?: string | null;
@@ -561,6 +576,7 @@ export type ChatRole = "user" | "assistant";
 /** Native composer submission. The authored and generated structural roles
  * are independent; omit ``generated_role`` for an append-only action. */
 export interface WSSubmitRequest {
+  reflexes?: ReflexSpec[];
   type: "submit";
   request_id?: string;
   system_prompt?: string | null;
@@ -653,6 +669,7 @@ export interface WSTokenEvent {
 }
 
 export interface WSDoneResult {
+  reflex_events?: ReflexEvent[];
   text: string;
   tokens: number;
   finish_reason: FinishReason;
@@ -791,6 +808,7 @@ export type WSServerMessage =
   | WSStartedEvent
   | WSGenerationProgressEvent
   | WSTokenEvent
+  | (ReflexEvent & { type: "reflex_pause"; node_id: string | null; request_id?: string })
   | WSDoneEvent
   | WSErrorEvent
   | WSRequestCompleteEvent

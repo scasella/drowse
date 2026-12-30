@@ -9,6 +9,7 @@
   // have their own rows in their own sections.
   import { Switch, expand } from "@stdlogits/logprob";
   import { MorphText } from "@stdlogits/logprob";
+  import ProbeHistory from "./rack/ProbeHistory.svelte";
   import ProbeCard from "./rack/ProbeCard.svelte";
   import UnitProbeCard from "./rack/UnitProbeCard.svelte";
   import { goto } from "../lib/stores/rooms.svelte";
@@ -85,7 +86,7 @@
       {#each probes as name (name)}
         {@const entry = probeEntryForDisplay(name)}
         {#if entry}
-          <div role="listitem"><ProbeCard {name} {entry} /></div>
+          <div role="listitem"><ProbeCard {name} {entry} /><ProbeHistory {name} /></div>
         {/if}
       {/each}
     </div>

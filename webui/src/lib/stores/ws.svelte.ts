@@ -686,6 +686,9 @@ function handleWsMessage(msg: WSServerMessage, receivedAt = performance.now()): 
       }
       return;
     }
+    case "reflex_pause":
+      // The result receipt carries the same event for WebMCP reconciliation.
+      break;
     case "done": {
       adoptStreamingNode(msg.node_id);
       const lastSibling = msg.sibling_index + 1 >= msg.sibling_count || msg.result.finish_reason === "cancelled";

@@ -1,4 +1,4 @@
-import type { RuntimeAdapterService, RuntimeCapabilityOperation, RuntimeClient, RuntimeProgressEvent } from "../runtime/contracts";
+import type { RuntimeMemoryService, RuntimeAdapterService, RuntimeCapabilityOperation, RuntimeClient, RuntimeProgressEvent } from "../runtime/contracts";
 import type {
   CreateDiscoverManifoldRequest, CreateManifoldFromTemplateRequest, CreateManifoldRequest,
   CreateTemplateRequest, ExtractRequest, FitManifoldRequest, GenerateManifoldRequest,
@@ -215,6 +215,39 @@ function tool(options: ToolOptions): AppTool {
   };
 }
 
+function memoryTools(): AppTool[] {
+  const indices: InputSchema = { type: "array", items: integer() };
+  const prompt = { anyOf: [text("Raw prompt"), indices] };
+  const action = (method: keyof RuntimeMemoryService, description: string, inputSchema: InputSchema,
+      run: (service: RuntimeMemoryService, body: Record<string, unknown>) => Promise<unknown>, edit = false) =>
+    tool({ name: "drowse_memory_" + method, group: "analysis", description, inputSchema,
+      services: ["memory." + method], readOnly: !edit, consequential: edit,
+      available: ctx => ctx.runtime?.memory ? null : "Working memory is unavailable.",
+      async execute(input, ctx) {
+        if (method !== "status") ctx.assertWorkspaceIdle?.();
+        delete input.request_id;
+        return run(runtime(ctx).memory!, input);
+      },
+    });
+  return [
+    action("status", "Read cache lineage, reuse counters and register activity.", objectSchema(), s => s.status()),
+    action("parity", "Compare cached and cold logits for independently encoded segments.",
+      objectSchema({ prompt_prefix: prompt, suffix: prompt, steering: text("Steering expression") }, ["prompt_prefix", "suffix"]),
+      (s, b) => s.parity(b as Parameters<typeof s.parity>[0])),
+    action("transplant", "Transplant a half-open token span and score at the final query, appending an optional cue.",
+      objectSchema({ donor_input: prompt, recipient_input: prompt, layers: indices, kv_heads: indices,
+        component: choices("pre_rope_K", "V", "full_KV", "deltanet_recurrent", "deltanet_conv", "factorial"),
+        span: { ...indices, minItems: 2, maxItems: 2 }, followers: integer(), write_mask_before: flag,
+        decision_cue_token: { anyOf: [integer(), text("Single token")] }, max_new_tokens: integer(1, 256) },
+        ["donor_input", "recipient_input"]), (s, b) => s.transplant(b as Parameters<typeof s.transplant>[0])),
+    action("attach", "Replace session memory with a new bank or supplied safetensors.",
+      objectSchema({ n_slots: { type: "integer", enum: [16, 32] }, safetensors_base64: text("Base64 state", 65536) }),
+      (s, b) => s.attach(b), true),
+    action("reset", "Clear both register banks.", objectSchema(), s => s.reset(), true),
+    action("export", "Read the register state as base64 safetensors.", objectSchema(), s => s.export()),
+  ];
+}
+
 function adapterTools(): AppTool[] {
   const indices: InputSchema = { type: "array", items: integer() };
   const matrix: InputSchema = { type: "array", items: { type: "array", items: number } };
@@ -262,6 +295,7 @@ function adapterTools(): AppTool[] {
 
 export function createServiceTools(): AppTool[] {
   return [
+    ...memoryTools(),
     ...adapterTools(),
     tool({ name: "drowse_list_sessions", group: "models", services: ["sessions.list"], surfaces: ["session_admin"], readOnly: true,
       description: "List the server's session inventory with model and device details. This dashboard targets the default session; this action does not switch sessions or return credentials.",

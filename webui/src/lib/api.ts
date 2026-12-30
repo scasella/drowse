@@ -303,6 +303,16 @@ export const apiManifolds = {
   },
 };
 
+const MEMORY = "/drowse/v1/memory";
+export const apiMemory: import("./runtime/contracts").RuntimeMemoryService = {
+  status: () => request(MEMORY + "/status"),
+  parity: body => request(MEMORY + "/parity", jsonBody(body)),
+  transplant: body => request(MEMORY + "/transplant", jsonBody(body)),
+  attach: body => request(MEMORY + "/sidecar/attach", jsonBody(body)),
+  reset: () => request(MEMORY + "/sidecar/reset", jsonBody({})),
+  export: () => request(MEMORY + "/sidecar/export", jsonBody({})),
+};
+
 const ADAPTERS = "/drowse/v1/adapters";
 export const apiAdapters: import("./runtime/contracts").RuntimeAdapterService = {
   list: () => request(ADAPTERS),

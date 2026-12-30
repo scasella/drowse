@@ -35,7 +35,7 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Generator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -59,6 +59,7 @@ from drowse.generation.sampling import (
     InheritSystemPrompt,
     SamplingConfig,
 )
+from drowse.memory.register_sidecar import RegisterSidecar
 from drowse.model.static_cache import make_static_cache
 from drowse.generation.token_callback import (
     TokenCallback,
@@ -468,7 +469,8 @@ class GenerationEngine:
         self.state = GenerationState()
         #: The lifecycle phase (``IDLE`` between generations).
         self.phase = GenState.IDLE
-        self.prefix_cache = PrefixCache()
+        self.prefix_cache = PrefixCache(getattr(session, "cache_lineage", None))
+        self.sidecar: RegisterSidecar | None = None
         self.last_result: GenerationResult | None = None
         self.last_per_token_scores: dict[str, list[float]] | None = None
         #: This generation runs the compiled clean route, so its capture may
@@ -507,7 +509,11 @@ class GenerationEngine:
         self.phase = GenState.PREAMBLE
         txn = GenerationTransaction()
         try:
-            yield txn
+            if self.sidecar is None:
+                yield txn
+            else:
+                with self.sidecar.transaction(self.state.is_stop_requested):
+                    yield txn
         except BaseException:
             txn.failed = True
             raise
@@ -551,6 +557,7 @@ class GenerationEngine:
     def close(self) -> None:
         """Drop the prefix cache and the last result."""
         self.prefix_cache.clear()
+        self.sidecar = None
         self.last_result = None
         self.last_per_token_scores = None
 
@@ -866,7 +873,7 @@ class GenerationEngine:
             # The probe-inspector post-pass is per generation; the release
             # resets it.
             session.monitor.set_subspace_coords(plan.persists_subspace_coords)
-            self.compiled_clean_eligible = not session.adapters.active and self.runtime.compiled_clean_capture(
+            self.compiled_clean_eligible = self.sidecar is None and not session.adapters.active and self.runtime.compiled_clean_capture(
                 session.device, want_hidden=spec.want_hidden,
             )
             if steered_obj is not None:
@@ -1079,6 +1086,7 @@ class GenerationEngine:
         gen_config = spec.gen_config
         static_eligible = bool(
             runtime.static_cache_active
+            and self.sidecar is None
             and not session.adapters.active
             and runtime.graph_thread_safe()
             and (steering.all_fast_path() or steering.static_steerable())
@@ -1090,6 +1098,7 @@ class GenerationEngine:
         hit = None
         if (
             self.prefix_cache
+            and self.sidecar is None
             and not spec.want_hidden
             and not use_thinking
             and not composer.steering_active_in_prefill()
@@ -1099,97 +1108,101 @@ class GenerationEngine:
                 static_eligible=static_eligible,
                 required_max_new_tokens=gen_config.max_new_tokens,
             )
-        cache_position_offset = hit.prefix_len if hit is not None else 0
-        decode_ids = hit.suffix_ids if hit is not None else input_ids
+        commit = False
+        try:
+            cache_position_offset = hit.prefix_len if hit is not None else 0
+            decode_ids = hit.suffix_ids if hit is not None else input_ids
 
-        step_callback = reads.step_callback()
-        if authored_capture is not None:
-            capture.set_prompt_positions(authored_capture.match(
-                input_ids, cache_position_offset=cache_position_offset,
-            ))
-            if authored_capture.matches:
-                step_callback = _authored_first_step(
-                    capture, authored_capture, step_callback,
-                )
+            step_callback = reads.step_callback()
+            if authored_capture is not None:
+                capture.set_prompt_positions(authored_capture.match(
+                    input_ids, cache_position_offset=cache_position_offset,
+                ))
+                if authored_capture.matches:
+                    step_callback = _authored_first_step(
+                        capture, authored_capture, step_callback,
+                    )
 
-        start = time.monotonic()
-        gating_callback = (
-            reads.gate_score_callback()
-            if composer.steering_needs_probe_gating()
-            else None
-        )
-        use_static_cache = static_eligible and (hit is None or hit.static)
-        # Compiled routing (CUDA/MPS).  The graph was traced with only the
-        # persistent offset + capture hooks attached, so the compiled module
-        # is correct exactly when the live hook topology matches: no
-        # transient capture or unit-tap hooks and either unsteered or
-        # steering lowered to the persistent offsets.  Everything else runs
-        # the eager original (same persistent hooks, so offsets and capture
-        # still apply) on a DynamicCache, which also avoids a Dynamo retrace
-        # per hook topology.
-        gen_model: Any = session.model
-        uses_offsets = bool(steering.uses_compiled_offsets)
-        if runtime.compiled_on(session.device):
-            compiled_clean = not session.adapters.active and not reads.transient_hooks and (
-                uses_offsets or steering.all_fast_path()
+            start = time.monotonic()
+            gating_callback = (
+                reads.gate_score_callback()
+                if composer.steering_needs_probe_gating()
+                else None
             )
-            if compiled_clean and runtime.graph_thread_safe():
-                use_static_cache = runtime.static_cache_active and (
-                    hit is None or hit.static
+            use_static_cache = static_eligible and (hit is None or hit.static)
+            # Compiled routing (CUDA/MPS).  The graph was traced with only the
+            # persistent offset + capture hooks attached, so the compiled module
+            # is correct exactly when the live hook topology matches: no
+            # transient capture or unit-tap hooks and either unsteered or
+            # steering lowered to the persistent offsets.  Everything else runs
+            # the eager original (same persistent hooks, so offsets and capture
+            # still apply) on a DynamicCache, which also avoids a Dynamo retrace
+            # per hook topology.
+            gen_model: Any = session.model
+            uses_offsets = bool(steering.uses_compiled_offsets)
+            if runtime.compiled_on(session.device):
+                compiled_clean = self.sidecar is None and not session.adapters.active and not reads.transient_hooks and (
+                    uses_offsets or steering.all_fast_path()
                 )
-            else:
-                gen_model = getattr(gen_model, "_orig_mod", gen_model)
-                use_static_cache = False
-        past_key_values = hit.past_key_values if hit is not None else None
-        if use_static_cache and past_key_values is None:
-            # Reserve at least the session default decode window and bucket
-            # the total length, so most requests keep one cache allocation and
-            # one set of Dynamo guards whatever their per-call max_tokens.
-            reserve = max(
-                int(gen_config.max_new_tokens),
-                int(session.config.max_new_tokens),
-                1,
-            )
-            required = cache_position_offset + int(decode_ids.shape[1]) + reserve
-            try:
-                past_key_values = runtime.acquire_static_cache(
-                    gen_model,
-                    max_cache_len=((required + 255) // 256) * 256,
-                    device=session.device,
+                if compiled_clean and runtime.graph_thread_safe():
+                    use_static_cache = runtime.static_cache_active and (
+                        hit is None or hit.static
+                    )
+                else:
+                    gen_model = getattr(gen_model, "_orig_mod", gen_model)
+                    use_static_cache = False
+            past_key_values = hit.past_key_values if hit is not None else None
+            if use_static_cache and past_key_values is None:
+                # Reserve at least the session default decode window and bucket
+                # the total length, so most requests keep one cache allocation and
+                # one set of Dynamo guards whatever their per-call max_tokens.
+                reserve = max(
+                    int(gen_config.max_new_tokens),
+                    int(session.config.max_new_tokens),
+                    1,
                 )
-            except Exception as exc:
-                _log.warning(
-                    "Reusable StaticCache allocation failed (%s: %s); "
-                    "falling back to DynamicCache",
-                    type(exc).__name__,
-                    exc,
+                required = cache_position_offset + int(decode_ids.shape[1]) + reserve
+                try:
+                    past_key_values = runtime.acquire_static_cache(
+                        gen_model,
+                        max_cache_len=((required + 255) // 256) * 256,
+                        device=session.device,
+                    )
+                except Exception as exc:
+                    _log.warning(
+                        "Reusable StaticCache allocation failed (%s: %s); "
+                        "falling back to DynamicCache",
+                        type(exc).__name__,
+                        exc,
+                    )
+                    use_static_cache = False
+            with self.sidecar.attached(gen_model) if self.sidecar is not None else nullcontext():
+                generated_ids = generate_steered(
+                    gen_model, session.tokenizer, decode_ids,
+                    gen_config, self.state, thinking=use_thinking,
+                    on_token=tap,
+                    seed=spec.seed, stop=spec.stop_list, logit_bias=spec.logit_bias,
+                    presence_penalty=spec.presence_penalty,
+                    frequency_penalty=spec.frequency_penalty,
+                    logprobs=spec.lp_count,
+                    steering=steering,
+                    past_key_values=past_key_values,
+                    cache_position_offset=cache_position_offset,
+                    score_callback=gating_callback,
+                    # Per-token capture ingest + scoring fires post-forward, never
+                    # inside a capture hook; it no-ops when no per-token sink exists.
+                    step_callback=step_callback,
+                    use_static_cache=use_static_cache,
+                    forced_prefix=spec.forced_prefix,
+                    steering_active=bool(steering.hooks or steering.unit_hooks or uses_offsets),
+                    want_perplexity=want_perplexity,
+                    traits=session.chat_traits,
                 )
-                use_static_cache = False
-        generated_ids = generate_steered(
-            gen_model, session.tokenizer, decode_ids,
-            gen_config, self.state, thinking=use_thinking,
-            on_token=tap,
-            seed=spec.seed, stop=spec.stop_list, logit_bias=spec.logit_bias,
-            presence_penalty=spec.presence_penalty,
-            frequency_penalty=spec.frequency_penalty,
-            logprobs=spec.lp_count,
-            steering=steering,
-            past_key_values=past_key_values,
-            cache_position_offset=cache_position_offset,
-            score_callback=gating_callback,
-            # Per-token capture ingest + scoring fires post-forward, never
-            # inside a capture hook; it no-ops when no per-token sink exists.
-            step_callback=step_callback,
-            use_static_cache=use_static_cache,
-            forced_prefix=spec.forced_prefix,
-            steering_active=bool(steering.hooks or steering.unit_hooks or uses_offsets),
-            want_perplexity=want_perplexity,
-            traits=session.chat_traits,
-        )
-        elapsed = time.monotonic() - start
-        if hit is not None:
-            self.prefix_cache.release(hit)
-        return generated_ids, elapsed
+            commit = self.state.finish_reason != "cancelled" and not self.state.is_stop_requested()
+            return generated_ids, time.monotonic() - start
+        finally:
+            if hit is not None:
+                self.prefix_cache.release(hit, commit=commit)
 
     def finalize(
         self,
@@ -1286,7 +1299,7 @@ class GenerationEngine:
 
         See :meth:`DrowseSession.cache_prefix` for the contract.
         """
-        if messages is None:
+        if messages is None or self.sidecar is not None:
             self.prefix_cache.clear()
             return 0
         session = self._session

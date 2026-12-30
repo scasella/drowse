@@ -1,4 +1,5 @@
 import type {
+  MemoryStatus, StateExport, ReplayParity, TransplantResult,
   AdapterComparison, AdapterInfo, AdapterList, CollisionReport, LeakageReport, WeightAudit,
   AuditTicketJSON, WitnessSealJSON, WitnessVerificationJSON, WitnessReplayJSON, AttestationJSON, ModelXRayJSON,
   CorrelationData, CrossedS4JSON, MultiFoilJSON, NullArenaJSON, StabilityEnvelopeJSON,
@@ -777,7 +778,22 @@ export interface RuntimeAdapterService {
   }): Promise<LeakageReport>;
 }
 
+export type MemoryComponent = "pre_rope_K" | "V" | "full_KV" | "deltanet_recurrent" | "deltanet_conv" | "factorial";
+export interface RuntimeMemoryService {
+  status(): Promise<MemoryStatus>;
+  parity(body: { prompt_prefix: string | number[]; suffix: string | number[]; steering?: string }): Promise<ReplayParity>;
+  transplant(body: {
+    donor_input: string | number[]; recipient_input: string | number[]; component?: MemoryComponent;
+    layers?: number[]; kv_heads?: number[]; span?: [number, number]; followers?: number;
+    write_mask_before?: boolean; decision_cue_token?: number | string; max_new_tokens?: number;
+  }): Promise<TransplantResult>;
+  attach(body: { n_slots?: 16 | 32; safetensors_base64?: string }): Promise<MemoryStatus>;
+  reset(): Promise<MemoryStatus>;
+  export(): Promise<StateExport>;
+}
+
 export interface RuntimeClient {
+  readonly memory?: RuntimeMemoryService;
   readonly adapters?: RuntimeAdapterService;
   readonly witness?: RuntimeWitnessService;
   readonly verify?: RuntimeVerifyService;
@@ -794,6 +810,7 @@ export interface RuntimeClient {
 }
 
 export interface RuntimeServiceMap {
+  memory: RuntimeMemoryService;
   adapters: RuntimeAdapterService;
   witness: RuntimeWitnessService;
   verify: RuntimeVerifyService;
@@ -809,6 +826,7 @@ export interface RuntimeServiceMap {
 export type RuntimeServiceName = keyof RuntimeServiceMap;
 
 export const RUNTIME_SERVICE_METHODS = Object.freeze({
+  memory: Object.freeze({ status: true, parity: true, transplant: true, attach: true, reset: true, export: true }),
   adapters: Object.freeze({ list: true, load: true, update: true, unload: true, audit: true, compare: true, collide: true, leakage: true }),
   witness: Object.freeze({ seal: true, openAudit: true, verify: true, replay: true, sign: true, xray: true }),
   verify: Object.freeze({ envelope: true, nullTest: true, counterbalanced: true }),

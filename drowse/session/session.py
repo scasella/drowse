@@ -1,8 +1,9 @@
 """DrowseSession — unified backend for drowse's programmatic and server APIs."""
 from __future__ import annotations
+import json
 import logging
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 from collections.abc import Mapping, Sequence
@@ -72,6 +73,8 @@ from drowse.readout.geometry import GeometryInstrument
 from drowse.lens.instrument import LensInstrument
 from drowse.sae.instrument import SaeInstrument
 from drowse.sae.runtime import SaeRuntime
+from drowse.memory.lineage import CacheLineageKey, rope_batch_row_canary
+from drowse.memory.register_sidecar import RegisterSidecar
 from drowse.model.fingerprint import loaded_model_fingerprint
 from drowse.units.catalog import CatalogBinding
 from drowse.lens.token_counts import TokenCountSource
@@ -246,6 +249,7 @@ class DrowseSession:
         first_param = next(self._model.parameters())
         self._device = first_param.device
         self._dtype = first_param.dtype
+        self.rope_check = rope_batch_row_canary(model)
 
         self.config = GenerationConfig(
             max_new_tokens=max_tokens,
@@ -587,6 +591,7 @@ class DrowseSession:
             prefill_inactive=self._steering_composer.steering_value_prefill_inactive,
             static_cache_active=lambda: self._runtime.static_cache_active,
             default_max_tokens=lambda: self.config.max_new_tokens,
+            sequential=lambda: self.sidecar is not None,
             fast=FastBatchPath(
                 model=self._forward_model,
                 tokenizer=self._tokenizer,
@@ -1136,11 +1141,13 @@ class DrowseSession:
             self._steering_composer.assert_unsteered()
             engine = self._engine
             previous = engine.prefix_cache, engine.last_result, engine.last_per_token_scores
-            engine.prefix_cache = PrefixCache()
+            sidecar, engine.sidecar = engine.sidecar, None
+            engine.prefix_cache = PrefixCache(self.cache_lineage)
             try:
                 with self.adapters.use([]), self._registry.temporary_loads():
                     yield
             finally:
+                engine.sidecar = sidecar
                 engine.prefix_cache, engine.last_result, engine.last_per_token_scores = previous
 
     def extract(
@@ -1557,6 +1564,74 @@ class DrowseSession:
         return restored
 
     # -- Prefix KV cache --
+
+    def cache_lineage(self, static: bool = False) -> CacheLineageKey:
+        plan = self._steering.plan
+        program = b""
+        if plan is not None and self._steering_composer.steering_active_in_prefill():
+            program = plan.program.to_json().encode()
+        base = getattr(self.model, "_orig_mod", self.model)
+        fingerprint = loaded_model_fingerprint(self.model, self.model_id)
+        generation = getattr(base, "generation_config", None)
+        grammar = self.scene_grammar
+        return CacheLineageKey.build(
+            loaded_model_fingerprint=fingerprint,
+            sidecar=self.sidecar.state.digest(fingerprint) if self.sidecar is not None else "",
+            adapters=self.adapters.lineage(), program=program,
+            kv_policy=json.dumps({
+                "implementation": getattr(generation, "cache_implementation", None) or "default",
+                "config": getattr(generation, "cache_config", None),
+            }, sort_keys=True, default=str),
+            quantization=str(getattr(base, "quantization_method", None)),
+            grammar=grammar.to_json() if grammar else str(self.tokenizer.chat_template),
+            dtype=str(next(self.model.parameters()).dtype), static=static,
+        )
+
+    @property
+    def prefix_cache(self) -> PrefixCache:
+        return self._engine.prefix_cache
+
+    @property
+    def sidecar(self) -> RegisterSidecar | None:
+        return self._engine.sidecar
+
+    @contextmanager
+    def memory_scope(self, steering: str | Steering | None = None) -> Iterator[tuple[Any, SteeringManager]]:
+        """Reserve eager forwards under the active adapters, preserving the resident prefix."""
+        busy = "Memory experiment requires an idle model"
+        with self._model_exclusive(busy, phase_msg=busy):
+            self._steering_composer.assert_unsteered()
+            previous = self.prefix_cache
+            self._engine.prefix_cache = PrefixCache(self.cache_lineage)
+            try:
+                with self.steering(steering) if steering else nullcontext():
+                    model = self._forward_model()
+                    yield getattr(model, "_orig_mod", model), self._steering
+            finally:
+                self._engine.prefix_cache = previous
+                self._steering.reset()
+                if self.device.type == "mps":
+                    torch.mps.synchronize()
+
+    def attach_sidecar(self, sidecar: RegisterSidecar | None = None, *, n_slots: int = 16) -> RegisterSidecar:
+        from drowse.errors import MemorySurgeryError
+
+        busy = "Cannot attach working memory during generation"
+        with self._model_exclusive(busy, phase_msg=busy):
+            fingerprint = loaded_model_fingerprint(self.model, self.model_id)
+            width = self.model_info["hidden_dim"]
+            if sidecar is None:
+                sidecar = RegisterSidecar(width, fingerprint, n_slots=n_slots)
+            if sidecar.model_fingerprint != fingerprint or sidecar.address.in_features != width:
+                raise MemorySurgeryError("Sidecar does not match the loaded model")
+            self._engine.sidecar = sidecar.to(self.device)
+            self.prefix_cache.clear()
+            return sidecar
+
+    def detach_sidecar(self) -> None:
+        busy = "Cannot detach working memory during generation"
+        with self._model_exclusive(busy, phase_msg=busy):
+            self._engine.sidecar = None
 
     def cache_prefix(
         self,

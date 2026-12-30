@@ -11,7 +11,7 @@ import { getRuntimeClient } from "../runtime/registry";
 import { unitReadsAvailable } from "../runtime/contracts";
 import { drawerAvailability } from "../runtime/ui-capabilities";
 
-export type Room = "workbench" | "units" | "lens" | "probes" | "artifacts" | "model";
+export type Room = "workbench" | "units" | "lens" | "probes" | "artifacts" | "memory" | "model";
 
 export const ROOMS: readonly { value: Room; label: string }[] = [
   { value: "workbench", label: "Workbench" },
@@ -19,6 +19,7 @@ export const ROOMS: readonly { value: Room; label: string }[] = [
   { value: "lens", label: "Lens" },
   { value: "probes", label: "Probes" },
   { value: "artifacts", label: "Artifacts" },
+  { value: "memory", label: "Memory" },
   { value: "model", label: "Model" },
 ];
 
@@ -34,7 +35,9 @@ export interface RoomSection {
 
 /** The rooms this runtime has: Units needs a runtime that reads units (``unitReadsAvailable``). */
 export function shownRooms(): readonly { value: Room; label: string }[] {
-  return ROOMS.filter(room => room.value !== "units" || unitReadsAvailable(getRuntimeClient()));
+  const client = getRuntimeClient();
+  return ROOMS.filter(room => (room.value !== "units" || unitReadsAvailable(client))
+    && (room.value !== "memory" || !!client.memory));
 }
 
 /** Each room's sections, in display order. A section's value is unique across rooms (an agent's
@@ -94,7 +97,7 @@ export const route: { room: Room; section: string | null; params: unknown } = $s
 });
 
 function isRoom(value: string): value is Room {
-  return ROOMS.some(room => room.value === value);
+  return shownRooms().some(room => room.value === value);
 }
 
 function parse(hash: string): { room: Room; section: string | null } {
@@ -111,6 +114,7 @@ function hashFor(room: Room, section: string | null): string {
 
 /** Goes to a room (and section), carrying in-memory params a hosted drawer reads. */
 export function goto(room: Room, section: string | null = null, params: unknown = null): void {
+  if (room === "memory" && !getRuntimeClient().memory) room = "workbench";
   route.room = room;
   route.section = section;
   route.params = params;

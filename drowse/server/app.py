@@ -15,6 +15,7 @@ from drowse.server.compat.openai import register_openai_routes
 from drowse.server.errors import install_error_handlers
 from drowse.server.instrument_routes import register_instrument_routes
 from drowse.server.manifold_routes import register_manifold_routes
+from drowse.server.memory_routes import register_memory_routes
 from drowse.server.operations import register_operation_routes
 from drowse.server.probe_routes import register_probe_routes
 from drowse.server.profile_routes import register_profile_routes
@@ -72,6 +73,7 @@ def create_app(
         register_operation_routes,
         register_adapter_routes,
         register_manifold_routes,
+        register_memory_routes,
         register_template_routes,
         register_session_routes,
         register_tree_routes,

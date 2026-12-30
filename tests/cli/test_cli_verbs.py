@@ -1,4 +1,4 @@
-"""The declarative verb table: eleven groups, dispatch, help, short flags.
+"""The declarative verb table: twelve groups, dispatch, help, short flags.
 
 Parser *behavior* only — what a runner does with its namespace is tested in
 ``test_cli_flags`` / ``test_cli_manifold``.
@@ -39,7 +39,7 @@ def _all_paths() -> list[tuple[str, ...]]:
 
 def test_top_level_verbs() -> None:
     assert set(_subparsers(build_parser())) == {
-        "serve", "manifold", "pack", "config", "experiment", "template", "lens", "sae", "unit", "witness", "adapter",
+        "serve", "manifold", "pack", "config", "experiment", "template", "lens", "sae", "unit", "witness", "adapter", "memory",
     }
 
 

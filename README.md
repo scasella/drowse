@@ -44,8 +44,8 @@ independent of it.
 
 ## The dashboard
 
-The header holds six rooms: **Workbench**, **Units**, **Lens**, **Probes**,
-**Artifacts** and **Model**, and its search (⌘K) finds any room, tool or kind
+The server dashboard has seven rooms. The browser edition hides **Memory**
+when its runtime lacks the service. Header search (⌘K) finds any room, tool or kind
 of steering by what it does ("fit a lens", "steer a neuron"). The workbench is
 where you talk to the model: the thread (the
 path you are on through the conversation, and your earlier chats), the page
@@ -87,7 +87,7 @@ A reply cut short by Stop (or a dropped connection) is kept and marked
 one, and catches up from the server's conversation tree. Saved chats live in the browser (saved automatically between
 replies) and as backup files you download; the server keeps no conversations.
 
-The rooms beside the workbench read the conversation token by token. A strip
+Units, Lens and Probes read the conversation token by token. A strip
 of its tokens, prompt tokens included, sits at the top of each: step with ←
 and →, jump with Home and End, click a token, or read the whole reply. The
 workbench and the rooms share that cursor, so a token chosen in one is the
@@ -99,6 +99,7 @@ token in the other.
 | **Lens** | Each layer at the token through both lenses (what the S lens reads, what the R lens says, weighted by depth), steered or not, with the lens probes |
 | **Probes** | The linear probes and vectors (the value at the token, the trace over the conversation), then the manifolds (where the token sits in the fitted geometry), then SAE features |
 | **Artifacts** | Where everything is prepared: the neuron-lens unit catalog, the lenses (fetched or fitted, both families at both sites), probes (built, installed, combined), templates, roles and SAEs |
+| **Memory** | Inspect prefix lineage, compare cached and cold logits, transplant KV and DeltaNet state, or attach and export working memory |
 | **Model** | The model's layers, neurons and heads, device and versions, what is prepared for it, health and API access |
 
 Chat mode renders the model's chat template as turns, with collapsible
@@ -829,6 +830,69 @@ tokens replay through the turn's recorded capture). Both are also served at
 Notebook helpers are available from `drowse.notebook` after installing
 `drowse.ai[notebook]`: `plot_alpha_sweep`, `plot_probe_correlation`,
 `plot_layer_norms`, `plot_trait_history`, and `to_dataframe`.
+
+### Memory experiments
+
+Open `#/memory` on a running server, or use the same session from the CLI.
+The default port is 8000. Use `-P` on a command to select another port.
+
+```bash
+drowse memory parity "The capital of France" " is"
+drowse memory transplant "Paris is" "Tokyo is" --component pre_rope_K --layers 0 --kv-heads 0
+drowse memory sidecar attach --slots 16
+drowse memory sidecar status
+drowse memory sidecar save state.safetensors
+drowse memory sidecar reset
+drowse memory sidecar load state.safetensors
+```
+
+In Python, `verify_cold_replay_parity(session, prefix, suffix, steering=...)`
+from `drowse.memory` compares all suffix logits. Strings encode separately
+without template or special tokens. Pass token IDs for exact boundaries.
+The check uses a private prefix under the active adapters and leaves the
+session's cached prefix and register state alone.
+
+```python
+from drowse.memory import StateTransplantSpec, run_state_transplant
+
+result = run_state_transplant(
+    session, "Paris is", "Tokyo is",
+    StateTransplantSpec("pre_rope_K", layers=(0,), kv_heads=(0,)),
+)
+print(result["query_position"], result["arms"])
+```
+
+Use aligned prompts. A span is zero-based, end exclusive. It extends by
+`followers` tokens and must leave a query on both sides. By default it ends
+just before the shorter prompt's final token. Pass `decision_cue_token` to
+append a single literal ID or single-token string to both prompts. The last
+recipient token then predicts the decision. To reproduce donor logits with
+`full_KV` on a pure attention model, replace the whole prefix and use a
+shared suffix, including the deciding query.
+
+The default edits normalized keys before rotation or values at their live
+projection. `write_mask_before=False` edits the completed cache. Attention
+requires separate projections, exposed rotary positions and retained keys.
+For DeltaNet, pre-write masking runs the donor span after recipient history.
+Post-write imports the donor state through the boundary. `factorial` crosses
+fixed KV and recurrent (including convolution) states at that boundary.
+The first bit selects donor KV, the second selects donor recurrence.
+
+`k_mse` compares pre-rotation keys directly. `projected_mse` centers the
+selected attention logits per query head using the frozen recipient query.
+Recovery is one minus the ratio to baseline error and is undefined when the
+baseline error is zero. The margin compares the donor's preferred next token
+with the highest-scoring distinct recipient alternative. Continuation logit
+differences compare greedy paths up to their common length.
+
+`session.attach_sidecar(n_slots=16)` enables eager, sequential generation.
+Each forward reads the previous bank and updates it from the final norm.
+KV is discarded between calls. The zero-initialized readback leaves logits
+unchanged until trained. State is shared by all generations on that session,
+including stateless calls. Reset it between independent conversations or call
+`session.detach_sidecar()`. The 16.04 or 32.04 KiB footprint counts the two
+banks only. `save_state` and `load_state` transfer those banks, so use the
+same model and sidecar weights on the receiving end.
 
 ## Model support
 

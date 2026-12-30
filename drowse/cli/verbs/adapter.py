@@ -2,14 +2,13 @@
 
 import argparse
 import json
-import os
-from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from drowse.cli.context import CliError, emit_json, exit_code_for
-from drowse.cli.spec import JSON, Verb, arg, bounded_int, nonnegative_int, positive_int
+from drowse.cli.context import CliError, emit_json
+from drowse.cli.local import LIVE, local_request
+from drowse.cli.spec import JSON, Verb, arg, nonnegative_int, positive_int
 
 
 def run_audit(args: argparse.Namespace) -> None:
@@ -74,24 +73,9 @@ def run_live(args: argparse.Namespace) -> None:
         )
         if args.texts:
             body["texts"] = args.texts
-    headers = {"Content-Type": "application/json"}
-    if key := os.getenv("DROWSE_API_KEY"):
-        headers["Authorization"] = f"Bearer {key}"
-    conn = HTTPConnection("127.0.0.1", args.port, timeout=300)
-    try:
-        conn.request(method, "/drowse/v1/adapters" + path, json.dumps(body) if body else None, headers)
-        response = conn.getresponse()
-        result = json.loads(response.read())
-        if response.status >= 400:
-            raise CliError(result.get("detail", response.reason), exit_code=exit_code_for(response.status))
-        emit_json(result)
-    except (OSError, HTTPException, ValueError) as exc:
-        raise CliError(f"Cannot contact drowse serve on port {args.port}", exit_code=1) from exc
-    finally:
-        conn.close()
+    emit_json(local_request(args.port, method, "/drowse/v1/adapters" + path, body))
 
 
-LIVE = (arg("-P", "--port", type=bounded_int(1, 65535), default=8000, help="Local drowse serve port"), JSON)
 SITES = arg("--sites", nargs="+")
 POSITIONS = arg("--positions", nargs="+", type=nonnegative_int)
 GROUP = Verb(

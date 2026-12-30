@@ -790,6 +790,18 @@ export interface MeasurementsReplayJSON {
   measurements: MeasurementsEnvelopeJSON | null;
 }
 
+export interface MemoryStatus {
+  lineage_key: string;
+  prefix_lineage_key: string | null;
+  prefix_tokens: number;
+  hits: number;
+  misses: number;
+  lineage_mismatches: number;
+  aborts: number;
+  rope: RopeCheck;
+  sidecar: RegisterTelemetry | null;
+}
+
 /**
  * One pole: its write read at ``out`` (writes) and its read direction at
  * ``mid`` (fires on), its logit-lens shape, firing and label.
@@ -1124,6 +1136,14 @@ export interface RecipeSamplingJSON {
   return_probe_readings: boolean;
 }
 
+export interface RegisterTelemetry {
+  register_values: number[];
+  slot_norms: number[];
+  write_gate_activity: number[];
+  state_bytes: number;
+  sha256: string;
+}
+
 /** One Hugging Face search row, as the picker renders it. */
 export interface RemoteManifoldInfo {
   name: string;
@@ -1137,6 +1157,19 @@ export interface RemoteManifoldInfo {
   /** Open shape — the producer may carry more than the
    *  contract names; unknown keys ride through. */
   [key: string]: unknown;
+}
+
+export interface ReplayParity {
+  max_abs_logit_diff: number;
+  top1_match: boolean;
+  lineage_key: string;
+  rope: RopeCheck;
+}
+
+export interface RopeCheck {
+  supported: boolean;
+  passed: boolean | null;
+  max_abs_diff: number | null;
 }
 
 export interface SaeDescriptionSourceJSON {
@@ -1351,6 +1384,11 @@ export interface StabilityEnvelopeJSON {
   collapse_alpha: number | null;
 }
 
+export interface StateExport {
+  safetensors_base64: string;
+  sha256: string;
+}
+
 /**
  * A term's probe gate (``@when:<probe><op><threshold>``): ``probe`` the
  * scalar key verbatim, the comparison and its threshold.
@@ -1542,6 +1580,25 @@ export interface TranscriptLoadResponseJSON {
 export interface TranscriptResponse {
   yaml: string;
   node_id: string;
+}
+
+export interface TransplantArm {
+  token_ids: number[];
+  text: string;
+  logit_margin: number;
+  margin_delta: number;
+  max_abs_logit_diff: number;
+  k_mse: number | null;
+  projected_mse: number | null;
+  projected_recovery: number | null;
+}
+
+export interface TransplantResult {
+  query_position: number;
+  query_token_id: number;
+  span: number[];
+  margin_tokens: number[];
+  arms: Record<string, TransplantArm>;
 }
 
 export interface TreeBranchResponse {

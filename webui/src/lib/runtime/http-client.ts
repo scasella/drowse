@@ -1,4 +1,5 @@
 import {
+  apiMemory,
   apiAdapters,
   apiExtractStream,
   apiInstruments,
@@ -236,6 +237,7 @@ export class HttpRuntimeClient implements RuntimeClient {
   readonly probes = apiProbes;
   readonly manifolds = manifolds;
   readonly templates = apiTemplates;
+  readonly memory = apiMemory;
   readonly adapters = apiAdapters;
   readonly verify = apiVerify;
   readonly witness = apiWitness;

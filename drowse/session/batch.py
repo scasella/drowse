@@ -534,6 +534,7 @@ class BatchRunner:
         static_cache_active: Callable[[], bool],
         default_max_tokens: Callable[[], int],
         fast: FastBatchPath | None = None,
+        sequential: Callable[[], bool] = lambda: False,
     ) -> None:
         self._generate_one = generate_one
         self._tree = tree
@@ -543,6 +544,7 @@ class BatchRunner:
         self._prefill_inactive = prefill_inactive
         self._static_cache_active = static_cache_active
         self._default_max_tokens = default_max_tokens
+        self._sequential = sequential
         self._fast = fast
 
     # -- public surfaces ----------------------------------------------------
@@ -615,7 +617,7 @@ class BatchRunner:
         prompts_in: Any = prompts
         if not isinstance(prompts_in, list) or not prompts_in:
             raise GenerationRequestError("generate_batch: prompts must be a non-empty list")
-        if self._fast is not None:
+        if self._fast is not None and not self._sequential():
             fast = self._fast.run(
                 prompts,
                 steering=steering,

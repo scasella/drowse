@@ -140,6 +140,9 @@ class AdapterManager:
     def active(self) -> bool:
         return bool(self._live)
 
+    def lineage(self) -> list[dict[str, Any]]:
+        return [dict(entry.info(), excluded=entry.excluded) for entry in self._live]
+
     def receipt(self) -> list[AdapterInfo]:
         return [entry.info() for entry in self._live]
 

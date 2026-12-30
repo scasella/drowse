@@ -197,6 +197,13 @@ class SaeFeatureError(RequestError):
     """Raised when an SAE feature id is malformed or outside the resident width."""
 
 
+class MemorySurgeryError(ValueError, DrowseError):
+    """A state intervention is incompatible with this model, input or cache."""
+
+    def user_message(self) -> tuple[int, str]:
+        return 422, str(self)
+
+
 class UnsupportedBlockError(RuntimeError, DrowseError):
     """Raised when a decoder block is outside what a
     :class:`~drowse.model.blocks.BlockSpec` can describe: a mixture-of-experts

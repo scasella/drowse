@@ -14,6 +14,7 @@ from transformers import (
     PreTrainedTokenizerBase,
 )
 
+from drowse.adapters.runtime import AdapterManager
 from drowse.fit.capture import _capture_all_hidden_states
 from drowse.fit.corpus import RESPONSE_MAX_TOKENS, CorpusGenerator
 from drowse.fit.pipeline import dls_load_note
@@ -317,6 +318,9 @@ class DrowseSession:
             model_id=self._model_info["model_id"],
         )
         self._joint_logprob_cache: dict[tuple[str, str], Any] = {}
+        self.adapters = AdapterManager(
+            self._model, exclusive=self._model_exclusive, invalidate=self._invalidate_adapter_caches,
+        )
 
         def _invalidate_tree_analysis_caches(event: Any) -> None:
             if isinstance(event, LoomMutated) and event.op in {
@@ -370,7 +374,7 @@ class DrowseSession:
         self._neutral = NeutralBaseline(
             model=self._model, tokenizer=self._tokenizer, layers=self._layers,
             model_id=self.model_id, exclusive=self._model_exclusive,
-            steered=lambda: self._steering.plan is not None,
+            steered=lambda: self._steering.plan is not None or self.adapters.active,
         )
         # The model's neurons and heads (block description + the neutral
         # unit statistics): unit probes, gates, pushes and ablations.
@@ -407,7 +411,7 @@ class DrowseSession:
         self._extraction = Extraction(
             self, self.events, self._corpus,
             exclusive=self._model_exclusive,
-            assert_unsteered=self._steering_composer.assert_unsteered,
+            assert_unsteered=self._assert_base_model,
             adopt=self._registry.adopt_fitted,
             evict=self._registry.evict_artifact,
             register_profile=self._registry.put_profile,
@@ -415,7 +419,7 @@ class DrowseSession:
         )
         # Restricted-choice completion scoring (the logit read of a template).
         self._scorer = ChoiceScorer(
-            model=self._model, tokenizer=self._tokenizer,
+            model=self._forward_model, tokenizer=self._tokenizer,
             open_scope=self._steering_composer.open_scope,
             exclusive=self._model_exclusive,
             scene=lambda: self.scene_grammar,
@@ -432,7 +436,7 @@ class DrowseSession:
             tokenizer=self._tokenizer,
             open_scope=self._steering_composer.open_scope,
             exclusive=self._model_exclusive,
-            capture=partial(capture_pooled, self._model, self._layers),
+            capture=lambda ids, **kwargs: capture_pooled(self._forward_model(), self._layers, ids, **kwargs),
             open_triggers=lambda: [
                 entry_trigger(entry)
                 for entry in self._steering_composer.flatten_stack().values()
@@ -466,7 +470,7 @@ class DrowseSession:
             registry=self._registry,
             on_change=lambda names: self._roster.changed(names),
             resolve_profile=self._registry.ensure_profile_registered,
-            assert_unsteered=self._steering_composer.assert_unsteered,
+            assert_unsteered=self._assert_base_model,
             replay=self._token_replay,
             whitener=self._neutral.whitener,
             neutral_means=self._neutral.site_means,
@@ -480,7 +484,7 @@ class DrowseSession:
             SaeRuntime(
                 self,
                 exclusive=self._model_exclusive,
-                assert_unsteered=self._steering_composer.assert_unsteered,
+                assert_unsteered=self._assert_base_model,
             ),
             replay=self._token_replay,
             put_direction=self._registry.put_profile,
@@ -560,7 +564,7 @@ class DrowseSession:
         # Cross-branch joint logprobs: force-replays two loom siblings.
         self._joint_logprobs = JointLogprobReplayer(
             tree=lambda: self.tree,
-            model=self._model,
+            model=self._forward_model,
             tokenizer=self._tokenizer,
             traits=self._chat,
             renderer=self._renderer,
@@ -584,7 +588,7 @@ class DrowseSession:
             static_cache_active=lambda: self._runtime.static_cache_active,
             default_max_tokens=lambda: self.config.max_new_tokens,
             fast=FastBatchPath(
-                model=lambda: self._model,
+                model=self._forward_model,
                 tokenizer=self._tokenizer,
                 device=self._device,
                 chat_traits=self._chat,
@@ -884,6 +888,19 @@ class DrowseSession:
         op, a generation, or a steering scope is active."""
         return self._neutral.whitener()
 
+    def _forward_model(self) -> torch.nn.Module:
+        """Resolve at call time so temporary LoRA selections also run eagerly."""
+        return self.adapters.model if self.adapters.active else self._model
+
+    def _invalidate_adapter_caches(self) -> None:
+        self._engine.prefix_cache.clear()
+        self._joint_logprob_cache.clear()
+
+    def _assert_base_model(self) -> None:
+        self._steering_composer.assert_unsteered()
+        if self.adapters.active:
+            raise ConcurrentExtractionError("Disable active adapters before producing base model artifacts")
+
     def _mid_generation_phase(self) -> str | None:
         """The phase name while a generation is mid-step, else ``None``."""
         phase = self._engine.phase
@@ -1121,7 +1138,7 @@ class DrowseSession:
             previous = engine.prefix_cache, engine.last_result, engine.last_per_token_scores
             engine.prefix_cache = PrefixCache()
             try:
-                with self._registry.temporary_loads():
+                with self.adapters.use([]), self._registry.temporary_loads():
                     yield
             finally:
                 engine.prefix_cache, engine.last_result, engine.last_per_token_scores = previous
@@ -1579,9 +1596,11 @@ class DrowseSession:
            rendered ``input_ids`` to hit; a mismatch silently misses (full
            prefill), never mis-hits.
         """
-        return self._engine.cache_prefix(
-            messages, max_new_tokens=max_new_tokens, prefer_static=prefer_static,
-        )
+        busy = "Cannot prefill a prefix while another model operation is in flight"
+        with self._model_exclusive(busy):
+            return self._engine.cache_prefix(
+                messages, max_new_tokens=max_new_tokens, prefer_static=prefer_static,
+            )
 
     # -- Generation helpers --
 
@@ -1675,6 +1694,7 @@ class DrowseSession:
                 None if raw else self._renderer.resolve_system_prompt(system_prompt)
             ),
             probes=list(self._monitor.probe_names),
+            adapters=self.adapters.receipt(),
         ).with_probe_hashes(self._roster.probe_hash)
         return begin_generation_turn(
             self.tree, input, raw=raw, parent_node_id=parent_node_id,
@@ -1972,6 +1992,7 @@ class DrowseSession:
         ``2 x n_layers x hidden_size`` of device buffers with them.
         """
         # Hooks and device buffers.
+        self.adapters.close()
         self._steering.clear_all()
         self._steering.detach_compiled_offsets()
         self._runtime.close()

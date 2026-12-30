@@ -61,6 +61,37 @@ export interface ActivityToken {
   token: string;
 }
 
+export interface AdapterAudit {
+  name: string;
+  sha256: string;
+  frobenius: number;
+  layers: Record<string, number>;
+  bands: Record<string, number>;
+  spectra: Spectrum[];
+}
+
+export interface AdapterComparison {
+  left: string;
+  right: string;
+}
+
+export interface AdapterInfo {
+  name: string;
+  sha256: string;
+  format: string;
+  enabled: boolean;
+  scale: number;
+  layers: number[] | null;
+  sites: string[] | null;
+  positions: number[] | null;
+  available_layers: number[];
+  available_sites: string[];
+}
+
+export interface AdapterList {
+  adapters: AdapterInfo[];
+}
+
 /**
  * One layer of a token's anatomy: the residual at ``out`` (``reads_as``,
  * S centred), the attention write at ``mid``, the MLP write and the
@@ -176,6 +207,34 @@ export interface ChoiceScore {
 export interface ChoiceScores {
   steering: string | null;
   choices: ChoiceScore[];
+}
+
+export interface CollisionReport {
+  tokens: CollisionToken[];
+  top: CollisionToken[];
+  total_kl: number;
+  flips: number;
+  concentration: Record<string, number>;
+  after_kl?: number;
+  kl_reduction?: number;
+  rescued?: number;
+  regressed?: number;
+  retention_delta?: number;
+  after_tokens?: CollisionToken[];
+}
+
+export interface CollisionToken {
+  text_index: number;
+  position: number;
+  token_id: number;
+  token: string;
+  kl: number;
+  js: number;
+  flip: boolean;
+  old_top1: number;
+  new_top1: number;
+  reference_id: number;
+  probability_drop: number;
 }
 
 export interface CorrelationData {
@@ -413,6 +472,21 @@ export interface JointLogprobsJSON {
   parent_id: string | null;
   rows: JointLogprobRowJSON[];
   n_rank1_changed: number;
+}
+
+export interface LeakageReport {
+  sites: LeakageRow[];
+  output_kl: number;
+  layer_kl: Record<string, number>;
+  cascade_amplification: number;
+}
+
+export interface LeakageRow {
+  layer: number;
+  site: string;
+  eps_basis: number;
+  eps_sample: number;
+  eps_functional: number;
 }
 
 /**
@@ -840,6 +914,13 @@ export interface OvNeuronScalarsJSON {
   mean_act: number | null;
 }
 
+export interface PairCosine {
+  left: string;
+  right: string;
+  cosine: number | null;
+  sites: SiteCosine[];
+}
+
 /** Cross-layer whitened cosine matrix between two named profiles/probes. */
 export interface PairwiseCompareResponse {
   a: string;
@@ -1012,6 +1093,7 @@ export interface RecipeJSON {
   probes: string[];
   probe_hashes: Record<string, string>;
   system_prompt?: string | null;
+  adapters?: AdapterInfo[];
   position_spans?: [number, number][];
 }
 
@@ -1224,6 +1306,12 @@ export interface SessionListResponse {
   sessions: SessionInfo[];
 }
 
+export interface SiteCosine {
+  layer: number;
+  site: string;
+  cosine: number | null;
+}
+
 export interface SourceSwitchResponse {
   source: string;
   live_layers: number[];
@@ -1242,6 +1330,16 @@ export interface SourcesResponse {
   band?: LensBandJSON;
   fit_documents?: number;
   token_mask?: TokenMaskJSON;
+}
+
+export interface Spectrum {
+  layer: number;
+  site: string;
+  scale: number;
+  frobenius: number;
+  singular_values: number[];
+  effective_rank: number;
+  top1_energy: number;
 }
 
 export interface StabilityEnvelopeJSON {
@@ -1747,6 +1845,11 @@ export interface VectorInfo {
   name: string;
   layers: number[];
   metadata: Record<string, unknown>;
+}
+
+export interface WeightAudit {
+  adapters: AdapterAudit[];
+  pairwise: PairCosine[];
 }
 
 export interface WitnessReplayJSON {

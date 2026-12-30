@@ -38,6 +38,7 @@ export const INTERFACE_CATALOGUE = {
 } satisfies Record<DrawerName, CoverageEntry>;
 
 export const INTERFACE_FAMILIES: Record<string, CoverageEntry> = {
+  adapters: exposed("drowse_adapter_list", "drowse_adapter_load", "drowse_adapter_update", "drowse_adapter_unload", "drowse_adapter_audit", "drowse_adapter_compare", "drowse_adapter_collide", "drowse_adapter_leakage"),
   witness: exposed("drowse_witness_seal", "drowse_witness_open_audit", "drowse_witness_verify", "drowse_witness_replay", "drowse_witness_sign", "drowse_run_envelope", "drowse_run_null_test", "drowse_run_xray"),
   public_pages: exposed("drowse_about", "drowse_open_page", "drowse_set_theme"),
   agent_context: exposed("drowse_get_state", "drowse_list_actions", "drowse_select_tool_group", "drowse_explain_control", "drowse_read_result"),
@@ -101,6 +102,11 @@ export const RUNTIME_SERVICE_CATALOGUE = {
     drowseArchiveInstall: exposed("drowse_import_manifold_pack"),
     drowseArchiveExport: exposed("drowse_export_manifold_pack"),
     drowseArchiveDelete: exposed("drowse_delete_manifold_pack"),
+  },
+  adapters: {
+    list: exposed("drowse_adapter_list"), load: exposed("drowse_adapter_load"), update: exposed("drowse_adapter_update"),
+    unload: exposed("drowse_adapter_unload"), audit: exposed("drowse_adapter_audit"), compare: exposed("drowse_adapter_compare"),
+    collide: exposed("drowse_adapter_collide"), leakage: exposed("drowse_adapter_leakage"),
   },
   witness: {
     seal: exposed("drowse_witness_seal"), openAudit: exposed("drowse_witness_open_audit"),

@@ -631,6 +631,76 @@ allows ordinary local calls without a ticket. In WebMCP select the
 `witness` group. Opening an audit restricts agent actions in that tab until
 reload, so use separate tabs for proposing and reviewing.
 
+### Adapter Lab
+
+Open **Artifacts → Adapters** on the Python dashboard to load a server-local
+PEFT directory or MLX safetensors file. Each enabled adapter adds its own
+low-rank update through projection hooks. The server shares this selection
+across all protocols until you change it or close the session. A mount
+change clears cached prefixes. Disable adapters before fitting base-model
+artifacts.
+
+```bash
+# Offline CPU audit, including spectra, layer norms, hashes and pairwise cosines
+drowse adapter audit ./math ./style -j
+
+# Live commands use drowse serve on localhost, with -P to change the port
+drowse adapter load ./math --name math
+drowse adapter load ./style --name style --disabled
+drowse adapter ls
+drowse adapter collide style "12 + 30 =" --old math
+drowse adapter collide style "12 + 30 =" --old math --mode mask_positions --positions 3
+drowse adapter leakage math --basis V.json --heldout X.json
+drowse adapter unload style
+```
+
+PEFT uses alpha divided by rank (or its square root for rsLoRA). MLX uses
+the direct scale from `lora_parameters.scale`, `scale` in the config or file
+metadata, or an explicit `--mlx-scale` on load. The live `--scale` multiplies
+that file scale. The audit always uses the original factors and file scales.
+Layer bands divide the depth through the highest audited layer into thirds.
+
+```python
+from drowse.adapters import scan_token_collisions
+
+session.adapters.load("./math", name="math", scale=0.8)
+session.adapters.update("math", sites=("o_proj",), layers=(3, 4))
+with session.adapters.use([]):
+    base = session.generate("12 + 30 =", raw=True, stateless=True)
+scan = scan_token_collisions(session, "12 + 30 =", adapter_new="math")
+```
+
+**Compare base vs. LoRA** in Workbench runs paired raw completions with
+a common seed. Scans use the same raw text on both sides and honor the
+named adapters' filters and scales, even when disabled for ordinary
+generation. By default the API compares A with A+B. Pass `stack=False`
+(CLI `--replace`) for A versus B. Position zero is the first input token.
+The probability drop at position i uses the next observed token or, at the
+last position, the reference model's top prediction. Retention change is
+the change in the fraction of positions preserving that model's argmax.
+The same position list applies to each text. A `shift_centroid` preview
+fits one rank-one edit per site from the mean write across all flagged
+rows in all texts, then evaluates that edit on every text. Workbench colors a matching
+turn only when the scan reproduces its exact visible token IDs.
+
+For leakage, supply JSON matrices or maps keyed by site such as
+`L3.o_proj`. V is an orthonormal column basis of shape [input width, k].
+X contains unprojected held-out rows of shape [samples, input width].
+Functional leakage needs floating base weights. Cascade amplification uses
+the supplied probe texts or two short default probes. The native routes
+under `/drowse/v1/adapters` and the WebMCP artifacts group expose these
+operations. Loom recipes retain active names, digests and settings as
+provenance. Restoring a recipe does not load files or change live mounts.
+Witness replay temporarily selects the recorded adapters and checks their
+digests and settings. Load them under the recorded names before replay.
+
+Set `DROWSE_ADAPTER_ROOT` on the server to restrict HTTP `/drowse/v1/adapters/load`
+to a directory. The source, weights and configuration must resolve inside
+that directory, including through symlinks. Without this setting the server
+can load adapters from any readable path. HTTP `/drowse/v1/adapters/audit`
+accepts mounted `names` only (omit for all). Use `drowse adapter audit` for
+offline file paths.
+
 ## HTTP APIs
 
 The same `drowse serve` process exposes four surfaces on one port:

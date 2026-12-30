@@ -1,4 +1,5 @@
 import type {
+  AdapterComparison, AdapterInfo, AdapterList, CollisionReport, LeakageReport, WeightAudit,
   AuditTicketJSON, WitnessSealJSON, WitnessVerificationJSON, WitnessReplayJSON, AttestationJSON, ModelXRayJSON,
   CorrelationData, CrossedS4JSON, MultiFoilJSON, NullArenaJSON, StabilityEnvelopeJSON,
   CreateDiscoverManifoldRequest,
@@ -757,7 +758,27 @@ export interface RuntimeWitnessService {
   xray(body: { checks?: string[]; seed?: number; include_envelope?: boolean; max_tokens?: number; expected_revision?: number }): Promise<ModelXRayJSON>;
 }
 
+export type AdapterOptions = Partial<Pick<AdapterInfo, "scale" | "enabled" | "layers" | "sites" | "positions">>;
+type AdapterMatrices = number[][] | Record<string, number[][]>;
+export interface RuntimeAdapterService {
+  list(): Promise<AdapterList>;
+  load(body: AdapterOptions & { path: string; name?: string; mlx_scale?: number }): Promise<AdapterInfo>;
+  update(name: string, body: AdapterOptions): Promise<AdapterInfo>;
+  unload(name: string): Promise<AdapterInfo>;
+  audit(body: { names?: string[]; paths?: string[] }): Promise<WeightAudit>;
+  compare(body: { adapter_old?: string; adapter_new: string; prompt: string; seed?: number; max_tokens?: number }): Promise<AdapterComparison>;
+  collide(body: {
+    texts: string[]; adapter_old?: string; adapter_new: string; stack?: boolean; top_k?: number;
+    mode?: "mask_positions" | "shift_centroid" | "site_filter" | "input_nullspace";
+    collision_positions?: number[]; sites?: string[]; protected_basis_V?: AdapterMatrices;
+  }): Promise<CollisionReport>;
+  leakage(body: {
+    adapter_name: string; protected_basis_V: AdapterMatrices; heldout_activations_X: AdapterMatrices; texts?: string[];
+  }): Promise<LeakageReport>;
+}
+
 export interface RuntimeClient {
+  readonly adapters?: RuntimeAdapterService;
   readonly witness?: RuntimeWitnessService;
   readonly verify?: RuntimeVerifyService;
   readonly mode: RuntimeMode;
@@ -773,6 +794,7 @@ export interface RuntimeClient {
 }
 
 export interface RuntimeServiceMap {
+  adapters: RuntimeAdapterService;
   witness: RuntimeWitnessService;
   verify: RuntimeVerifyService;
   sessions: RuntimeSessionsService;
@@ -787,6 +809,7 @@ export interface RuntimeServiceMap {
 export type RuntimeServiceName = keyof RuntimeServiceMap;
 
 export const RUNTIME_SERVICE_METHODS = Object.freeze({
+  adapters: Object.freeze({ list: true, load: true, update: true, unload: true, audit: true, compare: true, collide: true, leakage: true }),
   witness: Object.freeze({ seal: true, openAudit: true, verify: true, replay: true, sign: true, xray: true }),
   verify: Object.freeze({ envelope: true, nullTest: true, counterbalanced: true }),
   sessions: Object.freeze({

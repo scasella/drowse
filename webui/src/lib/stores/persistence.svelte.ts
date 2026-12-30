@@ -21,7 +21,7 @@ import { highlightState } from "./probes.svelte";
 import { sessionState } from "./session.svelte";
 import { migrateLegacyStorageItem, removeLegacyStorageItem } from "../brandMigration";
 import { registerDrowseLocalDataClearer } from "../runtime/localData";
-import { PROBABILITY_TARGET, SURPRISE_TARGET } from "../tokens";
+import { COLLISION_TARGET, PROBABILITY_TARGET, SURPRISE_TARGET } from "../tokens";
 
 const PERSIST_VERSION = 4;
 const PERSIST_KEY_PREFIX = "drowse.chat.v" + PERSIST_VERSION + ".";
@@ -125,8 +125,8 @@ function schedulePersist(): void {
       model_id: sessionState.info!.model_id,
       saved_at: Date.now(),
       highlight: {
-        target: highlightState.target,
-        compareTarget: highlightState.compareTarget,
+        target: highlightState.target === COLLISION_TARGET ? SURPRISE_TARGET : highlightState.target,
+        compareTarget: highlightState.compareTarget === COLLISION_TARGET ? null : highlightState.compareTarget,
         compareTwo: highlightState.compareTwo,
       },
     };

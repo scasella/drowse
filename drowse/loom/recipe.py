@@ -16,11 +16,17 @@ every tier; see the function for the rule and its two exceptions
 
 from __future__ import annotations
 
+import math
 import re
 import secrets
+from copy import deepcopy
 from dataclasses import dataclass, field, fields, replace
-from typing import Any, Callable, NamedTuple
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
+if TYPE_CHECKING:
+    from drowse.adapters.runtime import AdapterInfo
+
+from drowse.base.integrity import is_sha256_digest
 from drowse.generation.sampling import (
     INHERIT_SYSTEM_PROMPT,
     InheritSystemPrompt,
@@ -95,6 +101,7 @@ class Recipe:
     # ``seed``; in memory the seed still lives in ``sampling.seed`` and
     # composition never reads this flag.  Build one with :meth:`from_parts`.
     seed_only: bool = False
+    adapters: list[AdapterInfo] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.seed_only and (
@@ -159,6 +166,7 @@ class Recipe:
             "seed": seed,
             "probes": list(self.probes),
             "probe_hashes": dict(self.probe_hashes),
+            **({"adapters": deepcopy(self.adapters)} if self.adapters else {}),
             **({} if isinstance(self.system_prompt, InheritSystemPrompt) else {"system_prompt": self.system_prompt}),
         }
 
@@ -166,8 +174,8 @@ class Recipe:
     def from_dict(cls, data: dict[str, Any]) -> "Recipe":
         """Read the complete current writer shape — strict, like its siblings.
 
-        Every field ``to_dict`` writes is required (``system_prompt`` is
-        optional: absent means inherit) and any other key is ignored, at the
+        The system prompt and adapter receipts are optional. Other known
+        fields are required and unknown keys are ignored at the
         top level and in the nested sampling block, which is read against
         ``SamplingConfig``'s own fields.  A malformed value of a known field,
         or the browser's ``position_spans`` (which this build cannot honor),
@@ -202,6 +210,23 @@ class Recipe:
             for k, v in data["probe_hashes"].items()
         ):
             raise LoomTreeError("recipe probe_hashes must map strings to strings")
+        adapters = data.get("adapters", [])
+        if not isinstance(adapters, list):
+            raise LoomTreeError("recipe adapters must be a list of named adapter receipts")
+        for entry in adapters:
+            if not isinstance(entry, dict):
+                raise LoomTreeError("recipe adapter must be an object")
+            if (not isinstance(entry.get("name"), str) or not is_sha256_digest(entry.get("sha256"))
+                    or not isinstance(entry.get("format"), str) or type(entry.get("enabled")) is not bool
+                    or type(entry.get("scale")) not in (int, float) or not math.isfinite(entry["scale"])):
+                raise LoomTreeError("invalid recipe adapter identity or scale")
+            for key in ("layers", "sites", "positions", "available_layers", "available_sites"):
+                value = entry.get(key)
+                if key in entry and value is None and not key.startswith("available_"):
+                    continue
+                kind = str if key.endswith("sites") else int
+                if not isinstance(value, list) or any(type(item) is not kind for item in value):
+                    raise LoomTreeError(f"invalid recipe adapter {key}")
         sampling = None
         s = data["sampling"]
         if s is not None:
@@ -229,6 +254,7 @@ class Recipe:
             thinking=data["thinking"],
             seed=seed,
             probes=list(data["probes"]),
+            adapters=deepcopy(adapters),
             probe_hashes=dict(data["probe_hashes"]),
             system_prompt=data.get("system_prompt", INHERIT_SYSTEM_PROMPT),
         )

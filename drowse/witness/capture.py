@@ -125,6 +125,7 @@ def capture_loom(host: Any) -> Evidence:
                 recorder.append(
                     dict(
                         item_id=node.id,
+                        **({"adapters": node.recipe.adapters} if node.recipe.adapters else {}),
                         prompt=prompt,
                         text=node.text,
                         raw=raw,

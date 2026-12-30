@@ -514,7 +514,7 @@ class JointLogprobReplayer:
 
     - ``tree``: the live loom tree (a callable: the session swaps its tree
       on restore);
-    - ``model`` / ``tokenizer``: the loaded model;
+    - ``model`` / ``tokenizer``: the current model provider and tokenizer;
     - ``traits``: the chat facts (whether the family can think);
     - ``renderer``: rebuilds each node's prompt render (and resolves the
       default system prompt, the scene grammar and the model type);
@@ -533,7 +533,7 @@ class JointLogprobReplayer:
         self,
         *,
         tree: Callable[[], "LoomTree"],
-        model: Any,
+        model: Callable[[], Any],
         tokenizer: Any,
         traits: "ChatTraits",
         renderer: "PromptRenderer",
@@ -684,7 +684,7 @@ class JointLogprobReplayer:
         if not branch.prompt_ids:
             raise ValueError("joint-logprob replay requires a non-empty prompt")
 
-        model = self._model
+        model = self._model()
         device = next(model.parameters()).device
         forced = branch.thinking_ids + branch.response_ids
         full = torch.tensor(

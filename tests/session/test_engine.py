@@ -1059,6 +1059,7 @@ def test_decode_keeps_the_static_cache_on_a_static_prefix_hit(
         layers = [SimpleNamespace(cumulative_length=torch.tensor(4))]
 
     session = SimpleNamespace(
+        adapters=SimpleNamespace(active=False),
         _steering_composer=SimpleNamespace(
             steering_active_in_prefill=lambda: False,
             steering_needs_probe_gating=lambda: False,
@@ -1137,6 +1138,7 @@ def test_cache_prefix_builds_a_static_entry_with_decode_headroom(
     monkeypatch.setattr(engine_mod, "make_static_cache", _make)
     model = _Model()
     session = SimpleNamespace(
+        adapters=SimpleNamespace(active=False),
         _steering_composer=SimpleNamespace(active=False),
         device=torch.device("cpu"),
         model=model,

@@ -303,6 +303,18 @@ export const apiManifolds = {
   },
 };
 
+const ADAPTERS = "/drowse/v1/adapters";
+export const apiAdapters: import("./runtime/contracts").RuntimeAdapterService = {
+  list: () => request(ADAPTERS),
+  load: body => request(ADAPTERS + "/load", jsonBody(body)),
+  update: (name, body) => request(ADAPTERS + "/" + encodeURIComponent(name), { ...jsonBody(body), method: "PATCH" }),
+  unload: name => request(ADAPTERS + "/" + encodeURIComponent(name), { method: "DELETE" }),
+  audit: body => request(ADAPTERS + "/audit", jsonBody(body)),
+  compare: body => request(ADAPTERS + "/compare", jsonBody(body)),
+  collide: body => request(ADAPTERS + "/collide", jsonBody(body)),
+  leakage: body => request(ADAPTERS + "/leakage", jsonBody(body)),
+};
+
 export const apiWitness: import("./runtime/contracts").RuntimeWitnessService = {
   seal: body => request("/drowse/v1/witness/seal", jsonBody(body)),
   openAudit: body => request("/drowse/v1/witness/audit/open", jsonBody(body)),

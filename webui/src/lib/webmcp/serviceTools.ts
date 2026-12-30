@@ -1,4 +1,4 @@
-import type { RuntimeCapabilityOperation, RuntimeClient, RuntimeProgressEvent } from "../runtime/contracts";
+import type { RuntimeAdapterService, RuntimeCapabilityOperation, RuntimeClient, RuntimeProgressEvent } from "../runtime/contracts";
 import type {
   CreateDiscoverManifoldRequest, CreateManifoldFromTemplateRequest, CreateManifoldRequest,
   CreateTemplateRequest, ExtractRequest, FitManifoldRequest, GenerateManifoldRequest,
@@ -215,8 +215,54 @@ function tool(options: ToolOptions): AppTool {
   };
 }
 
+function adapterTools(): AppTool[] {
+  const indices: InputSchema = { type: "array", items: integer() };
+  const matrix: InputSchema = { type: "array", items: { type: "array", items: number } };
+  const matrices = { anyOf: [matrix, { type: "object", additionalProperties: matrix }] };
+  const options = { scale: number, enabled: flag, layers: nullable(indices), sites: nullable(strings), positions: nullable(indices) };
+  const pair = { adapter_new: name, adapter_old: name };
+  function action(method: keyof RuntimeAdapterService, description: string, inputSchema: InputSchema,
+      run: (service: RuntimeAdapterService, body: Record<string, unknown>) => Promise<unknown>, edit = false) {
+    return tool({ name: "drowse_adapter_" + method, group: "artifacts", description, inputSchema,
+      services: ["adapters." + method], readOnly: !edit, consequential: edit,
+      available: ctx => ctx.runtime?.adapters ? null : "The adapter service is unavailable.",
+      async execute(input, ctx) {
+        if (method !== "list" && method !== "audit") ctx.assertWorkspaceIdle?.();
+        delete input.request_id;
+        const result = await run(runtime(ctx).adapters!, input);
+        if (edit) {
+          const { refreshAdapters } = await import("../stores/adapters.svelte");
+          await refreshAdapters().catch(() => undefined);
+        }
+        return result;
+      },
+    });
+  }
+  return [
+    action("list", "List server LoRAs, enabled sites, scales and hashes.", objectSchema(), s => s.list()),
+    action("load", "Mount a server-local PEFT folder or MLX file for future generations.",
+      objectSchema({ path: text("Server path"), name, mlx_scale: number, ...options }, ["path"]),
+      (s, b) => s.load(b as Parameters<typeof s.load>[0]), true),
+    action("update", "Change a loaded LoRA. Null filters restore all sites, layers or positions.",
+      objectSchema({ name, ...options }, ["name"]), (s, { name, ...opts }) => s.update(String(name), opts), true),
+    action("unload", "Detach a LoRA from the server.", objectSchema({ name }, ["name"]), (s, b) => s.unload(String(b.name)), true),
+    action("audit", "Audit effective weights and pairwise cosines on CPU.", objectSchema({ names: strings }), (s, b) => s.audit(b)),
+    action("compare", "Generate paired raw completions from base or A versus B with a common seed.",
+      objectSchema({ ...pair, prompt: text("Raw prompt"), seed: integer(), max_tokens: integer(1) }, ["adapter_new", "prompt"]),
+      (s, b) => s.compare(b as Parameters<typeof s.compare>[0])),
+    action("collide", "Scan aligned token KL or preview a reversible repair. Set stack false for A versus B.",
+      objectSchema({ ...pair, texts: strings, top_k: integer(1), stack: flag, sites: strings, protected_basis_V: matrices,
+        collision_positions: indices, mode: choices("mask_positions", "site_filter", "input_nullspace", "shift_centroid") },
+        ["adapter_new", "texts"]), (s, b) => s.collide(b as Parameters<typeof s.collide>[0])),
+    action("leakage", "Measure basis, held-out and functional leakage plus cascade amplification.",
+      objectSchema({ adapter_name: name, protected_basis_V: matrices, heldout_activations_X: matrices, texts: strings },
+        ["adapter_name", "protected_basis_V", "heldout_activations_X"]), (s, b) => s.leakage(b as Parameters<typeof s.leakage>[0])),
+  ];
+}
+
 export function createServiceTools(): AppTool[] {
   return [
+    ...adapterTools(),
     tool({ name: "drowse_list_sessions", group: "models", services: ["sessions.list"], surfaces: ["session_admin"], readOnly: true,
       description: "List the server's session inventory with model and device details. This dashboard targets the default session; this action does not switch sessions or return credentials.",
       inputSchema: objectSchema(pagination), execute: async (input, context) => page((await runtime(context).sessions.list()).sessions.map((item) => ({ id: item.id, model_id: item.model_id, device: item.device, dtype: item.dtype, created: item.created, profiles: item.profiles.length, probes: item.probes.length, history_length: item.history_length })), input) }),

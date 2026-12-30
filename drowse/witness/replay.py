@@ -194,5 +194,21 @@ def _replay(session: Any, path: Source) -> ReplayReport:
                     report.compare(old["result"], new["result"])
         else:
             for row in rows:
-                replay_row(row, row.get("steering"))
+                adapters = row.get("adapters", [])
+                if not isinstance(adapters, list) or not all(
+                    isinstance(item, dict) and isinstance(item.get("name"), str) for item in adapters
+                ):
+                    raise WitnessConflict("Expected a list of named adapter receipts")
+                if not adapters:
+                    replay_row(row, row.get("steering"))
+                    continue
+                # A receipt may select already loaded LoRAs, never open a path from a bundle.
+                names = [item["name"] for item in adapters]
+                available = {item["name"]: item for item in session.adapters.list()}
+                if any(name not in available for name in names):
+                    raise WitnessConflict("Load the adapters recorded in the witness before replay")
+                with session.adapters.use(names):
+                    if session.adapters.receipt() != adapters:
+                        raise WitnessConflict("Adapter digests or settings differ from the witness")
+                    replay_row(row, row.get("steering"))
     return report

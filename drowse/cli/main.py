@@ -1,9 +1,10 @@
-"""The ``drowse`` command line: ten verb groups, one error boundary.
+"""The ``drowse`` command line: eleven verb groups, one error boundary.
 
     drowse serve <model> [...]
     drowse manifold {extract,generate,from-template,fit,bake,merge,transfer,compare,why} ...
     drowse pack {ls,show,install,search,push,rm,clear,refresh,export} ...
     drowse experiment {fan,transcript,naturalness,envelope,null-test,counterbalanced,xray} ...
+    drowse adapter {ls,load,unload,audit,collide,leakage} ...
     drowse witness {seal,verify,replay} ...
     drowse config {show,validate} ...
     drowse template {create,ls,show,score,rm} ...
@@ -32,12 +33,12 @@ os.environ.setdefault("PYTHONWARNINGS", "ignore::UserWarning:multiprocessing.res
 
 def _groups() -> tuple[Verb, ...]:
     from drowse.cli.verbs import (
-        config, experiment, lens, manifold, pack, sae, serve, template, unit, witness,
+        adapter, config, experiment, lens, manifold, pack, sae, serve, template, unit, witness,
     )
 
     return (
         serve.GROUP, manifold.GROUP, pack.GROUP, config.GROUP,
-        experiment.GROUP, template.GROUP, lens.GROUP, sae.GROUP, unit.GROUP, witness.GROUP,
+        experiment.GROUP, template.GROUP, lens.GROUP, sae.GROUP, unit.GROUP, witness.GROUP, adapter.GROUP,
     )
 
 

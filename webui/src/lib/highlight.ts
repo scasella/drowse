@@ -9,6 +9,7 @@
 
 import { highlightState, highlightScale, probeRack } from "./stores.svelte";
 import {
+  COLLISION_TARGET,
   ENTROPY_TARGET,
   PROBABILITY_TARGET,
   SURPRISE_TARGET,
@@ -20,6 +21,7 @@ import {
   surpriseScore,
   tokenBackgroundStyle,
 } from "./tokens";
+import { adapterState } from "./stores/adapters.svelte";
 import type { TokenScore } from "./types";
 
 /** Score lookup for one token against one highlight target.
@@ -36,6 +38,7 @@ export function highlightScoreFor(
   target: string | null,
 ): number | undefined {
   if (!target) return undefined;
+  if (target === COLLISION_TARGET) return adapterState.scores.get(t);
   if (target === SURPRISE_TARGET) return surpriseScore(t.logprob);
   if (target === PROBABILITY_TARGET) return probabilityScore(t.logprob);
   if (target === ENTROPY_TARGET) return entropyScore(t.samplerEntropy);

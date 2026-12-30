@@ -173,7 +173,7 @@ class NeutralBaseline:
         if self._steered():
             raise ConcurrentExtractionError(
                 "artifact-producing model operations cannot run inside an "
-                "active steering scope; exit session.steering() first"
+                "active steering scope or with active adapters. Exit session.steering() and disable adapters first"
             )
         from drowse.geometry.whitener import LayerWhitener
         from drowse.fit.neutral import load_or_compute_neutral_cache

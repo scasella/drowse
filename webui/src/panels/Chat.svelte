@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { runtimeClient } from "../lib/runtime/client";
   import { Switch } from "@stdlogits/logprob";
   import { chatViewSchema } from "../lib/interfaceSchemas";
   import { registerInterfaceController } from "../lib/workspaceController";
@@ -98,6 +99,7 @@
   import type { AutoRegenMode } from "../lib/stores.svelte";
   import type { ChatRole, ChatTurn, TokenScore } from "../lib/types";
   import {
+    COLLISION_TARGET,
     ENTROPY_TARGET,
     SURPRISE_TARGET,
     tokenLead,
@@ -701,6 +703,7 @@
 
   const builtInHighlightOptions = $derived.by<{ value: string; label: string }[]>(() => [
     { value: SURPRISE_TARGET, label: "Token surprisal" },
+    ...(runtimeClient.adapters ? [{ value: COLLISION_TARGET, label: "Token collision" }] : []),
     ...(samplerEntropyAvailable
       ? [{ value: ENTROPY_TARGET, label: "Sampler entropy" }]
       : []),
@@ -1174,6 +1177,9 @@
       <Select value={highlightState.target ?? ""} options={highlightOptions} onchange={onHighlightChange}
         ariaLabel={rawMode ? "Color completion tokens by" : "Color generated words by"} />
     </label>
+    {#if highlightState.target === COLLISION_TARGET}
+      <span class="meta">Scan a matching turn in Compare base vs. LoRA above.</span>
+    {/if}
     {#if compareColorAvailable}
       <button type="button" class="dw-text" aria-pressed={highlightState.compareTwo} onclick={onCompareToggle}>
         {highlightState.compareTwo ? "One color" : "Compare two colors"}

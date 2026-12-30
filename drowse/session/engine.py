@@ -866,7 +866,7 @@ class GenerationEngine:
             # The probe-inspector post-pass is per generation; the release
             # resets it.
             session.monitor.set_subspace_coords(plan.persists_subspace_coords)
-            self.compiled_clean_eligible = self.runtime.compiled_clean_capture(
+            self.compiled_clean_eligible = not session.adapters.active and self.runtime.compiled_clean_capture(
                 session.device, want_hidden=spec.want_hidden,
             )
             if steered_obj is not None:
@@ -1079,6 +1079,7 @@ class GenerationEngine:
         gen_config = spec.gen_config
         static_eligible = bool(
             runtime.static_cache_active
+            and not session.adapters.active
             and runtime.graph_thread_safe()
             and (steering.all_fast_path() or steering.static_steerable())
         )
@@ -1129,7 +1130,7 @@ class GenerationEngine:
         gen_model: Any = session.model
         uses_offsets = bool(steering.uses_compiled_offsets)
         if runtime.compiled_on(session.device):
-            compiled_clean = not reads.transient_hooks and (
+            compiled_clean = not session.adapters.active and not reads.transient_hooks and (
                 uses_offsets or steering.all_fast_path()
             )
             if compiled_clean and runtime.graph_thread_safe():
@@ -1319,13 +1320,13 @@ class GenerationEngine:
         # generation's scoring reads.
         self._reads.end()
         static_len: int | None = None
-        if prefer_static and self.runtime.static_cache_active:
+        if prefer_static and self.runtime.static_cache_active and not session.adapters.active:
             headroom = int(
                 max_new_tokens if max_new_tokens is not None
                 else session.config.max_new_tokens
             )
             static_len = int(prefix_ids.shape[1]) + max(headroom, 1)
-        model = session.model
+        model = session.adapters.model if session.adapters.active else session.model
         # The entry owns its cache: never the reusable generation StaticCache,
         # which the next ordinary generation resets in place.
         return self.prefix_cache.build(

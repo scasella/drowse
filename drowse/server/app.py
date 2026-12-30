@@ -9,6 +9,7 @@ import time
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from drowse.server.adapter_routes import register_adapter_routes
 from drowse.server.compat.ollama import register_ollama_routes
 from drowse.server.compat.openai import register_openai_routes
 from drowse.server.errors import install_error_handlers
@@ -69,6 +70,7 @@ def create_app(
     register_ollama_routes(app)
     for register in (
         register_operation_routes,
+        register_adapter_routes,
         register_manifold_routes,
         register_template_routes,
         register_session_routes,

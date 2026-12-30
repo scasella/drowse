@@ -36,6 +36,7 @@ from typing import Any, Literal
 from pydantic import ConfigDict
 from typing_extensions import NotRequired, TypedDict
 
+from drowse.adapters.runtime import AdapterInfo
 from drowse.generation.results import FinishReason
 from drowse.readout.measurements import Measurements
 
@@ -283,6 +284,7 @@ class RecipeJSON(TypedDict):
     system_prompt: NotRequired[str | None]
     # Browser-only receipt extension. The Python tree loader rejects it rather
     # than replaying position-limited steering as an unrestricted expression.
+    adapters: NotRequired[list[AdapterInfo]]
     position_spans: NotRequired[list[tuple[int, int]]]
 
 
@@ -1442,3 +1444,12 @@ class ModelXRayJSON(TypedDict):
     loaded_model_fingerprint: str | None
     model_source_fingerprint: str | None
     result_id: str
+
+
+class AdapterList(TypedDict):
+    adapters: list[AdapterInfo]
+
+
+class AdapterComparison(TypedDict):
+    left: str
+    right: str

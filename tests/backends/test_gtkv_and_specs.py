@@ -1,9 +1,11 @@
 import asyncio
+import copy
 import hashlib
 import os
 import subprocess
 import sys
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -16,11 +18,12 @@ from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
 
 from drowse.backends import BackendError, BackendUnavailableError, MLXBackend, ModelBackend, mlx
-from drowse.backends.gtkv import GTKVPolicy, pack_kv_gt4, unpack_kv_gt4
+from drowse.backends.gtkv import GTKVPolicy, PackedKV, pack_kv_gt4, unpack_kv_gt4
 from drowse.backends.gtvq4d_spec import BROWSER_BUDGET_BYTES, validate_manifest
-from drowse.backends.mlx_backend import MLXLoRA, _compressed_cache, _rope_check
+from drowse.backends.mlx_backend import MLXCache, MLXLoRA, _compressed_cache, _rope_check
 from drowse.backends.modal_proxy import ModalProxy
-from drowse.memory.lineage import CacheLineageKey
+from drowse.errors import MemorySurgeryError
+from drowse.memory.lineage import CacheLineageKey, token_ids, verify_cold_replay_parity
 from drowse.session.session import DrowseSession
 from tests.steering.test_program_conformance import _plan
 
@@ -122,6 +125,36 @@ class _Cache:
         self.keys = self.values = None
         self.offset = 0
 
+    def update_and_fetch(self, keys: Any, values: Any) -> tuple[Any, Any]:
+        self.offset += keys.shape[2]
+        self.keys = keys if self.keys is None else np.concatenate([self.keys, keys], axis=2)
+        self.values = values if self.values is None else np.concatenate([self.values, values], axis=2)
+        return self.keys, self.values
+
+
+class _Dtype:
+    def __reduce__(self) -> Any:
+        raise TypeError("cannot pickle 'mlx.core.Dtype' object")
+
+
+@pytest.mark.parametrize("array", [np.asarray, torch.as_tensor])
+def test_packed_snapshot_isolation(array: Any) -> None:
+    backend = MLXBackend.__new__(MLXBackend)
+    policy = backend.kv_policy = GTKVPolicy()
+    packed = replace(pack_kv_gt4(array(np.ones((1, 1, 2, 32), dtype=np.float32)), policy), dtype=_Dtype())
+    clone = copy.deepcopy(packed)
+    live = MLXCache([SimpleNamespace(keys=packed, values=packed, offset=2)], policy.kv_policy_digest, 2)
+    snap = backend.prefix_cache_snapshot(live)
+    live.layers[0].offset = live.length = 3
+    packed.codes[...] = 0
+    restored = backend.prefix_cache_restore(live, snap)
+    restored.layers[0].keys.scales[...] = 0
+    restored.layers[0].offset = restored.length = 4
+    assert snap.length == snap.layers[0].offset == 2
+    for saved in (clone, snap.layers[0].keys):
+        assert saved.dtype is packed.dtype and saved.policy is policy
+        assert saved.codes.any() and saved.scales.any()
+
 
 def test_device_cache() -> None:
     cache = _compressed_cache(np, _Cache, GTKVPolicy())
@@ -166,7 +199,8 @@ class _Decoder:
         return []
 
 
-def test_mlx_on_cpu(monkeypatch: pytest.MonkeyPatch, tiny_session: Any, tmp_path: Any) -> None:
+@pytest.fixture
+def mlx_decoder(monkeypatch: pytest.MonkeyPatch, tiny_session: Any) -> _Decoder:
     def rope(x: Any, d: int, *, offset: Any, **kwargs: Any) -> Any:
         return x + np.array(offset).reshape(-1, 1, 1, 1)
 
@@ -185,8 +219,38 @@ def test_mlx_on_cpu(monkeypatch: pytest.MonkeyPatch, tiny_session: Any, tmp_path
     lm = SimpleNamespace(
         load=lambda *args, **kwargs: (decoder, SimpleNamespace(_tokenizer=tiny_session.tokenizer), config)
     )
-    cache = SimpleNamespace(make_prompt_cache=lambda model: [_Cache(), _Cache()])
+    cache = SimpleNamespace(KVCache=_Cache, make_prompt_cache=lambda model: [_Cache(), _Cache()])
     monkeypatch.setattr(mlx, "dependencies", lambda: (mx, lm, cache, list))
+    return decoder
+
+
+@pytest.mark.parametrize("policy", [None, GTKVPolicy()])
+def test_mlx_parity(mlx_decoder: _Decoder, monkeypatch: pytest.MonkeyPatch, tmp_path: Any,
+                    app_client: Any, policy: GTKVPolicy | None) -> None:
+    def forward(self: _Decoder, ids: Any, cache: Any) -> Any:
+        # Depend on all preceding tokens so dropping the prefix changes the logits.
+        x = np.eye(32, dtype=np.float32)[ids][:, None]
+        for layer in cache:
+            keys, _ = layer.update_and_fetch(x, x)
+            if isinstance(layer.keys, PackedKV):
+                layer.keys = replace(layer.keys, dtype=_Dtype())
+            x = keys.cumsum(axis=2)[:, :, -ids.shape[1]:]
+        return np.pad(x[:, 0], ((0, 0), (0, 0), (0, 224)))
+
+    monkeypatch.setattr(type(mlx_decoder), "__call__", forward)
+    with DrowseSession.from_pretrained(str(tmp_path), backend="mlx", probes=[], kv_policy=policy) as session:
+        result = verify_cold_replay_parity(session, [1, 2], [3, 4])
+        assert result["max_abs_logit_diff"] == 0 and result["top1_match"]
+        response = app_client(session).post("/drowse/v1/memory/parity", json={"prompt_prefix": [1, 2], "suffix": [3, 4]})
+        assert response.status_code == 200 and response.json() == result
+        with pytest.raises(MemorySurgeryError, match="valid token IDs"):
+            token_ids(session, [256])
+    with pytest.raises(MemorySurgeryError, match="vocabulary size"):
+        token_ids(SimpleNamespace(model=object()), [1])
+
+
+def test_mlx_on_cpu(mlx_decoder: _Decoder, tmp_path: Any) -> None:
+    decoder = mlx_decoder
     backend = MLXBackend(str(tmp_path))
     assert isinstance(backend, ModelBackend)
     overlay = MLXLoRA(0, "proj", np.eye(8), np.eye(8), 0.5)

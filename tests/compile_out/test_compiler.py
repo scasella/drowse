@@ -27,6 +27,12 @@ def test_compiler(monkeypatch: Any, tmp_path: Any):
     receipt = json.loads((tmp_path / "guard.json").read_text())
     digest = receipt.pop("sha256")
     assert digest == hashlib.sha256(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    _assert_scanners(report, texts, tmp_path)
+    random.Random(1).shuffle(scores)
+    assert compile_probe_out(host, "truth", texts).tier1_saturated
+
+
+def _assert_scanners(report: Any, texts: list[str], tmp_path: Any) -> None:
     data = json.dumps(texts)
     python = subprocess.check_output(
         [
@@ -60,10 +66,8 @@ console.log(JSON.stringify(JSON.parse(fs.readFileSync(0)).map(score)));
         text=True,
     )
     expected = [report.score(t) for t in texts]
-    assert json.loads(python) == pytest.approx(expected, abs=1e-6)
-    assert json.loads(js) == pytest.approx(expected, abs=1e-6)
-    random.Random(1).shuffle(scores)
-    assert compile_probe_out(host, "truth", texts).tier1_saturated
+    assert json.loads(python) == pytest.approx(expected, abs=1e-12, rel=0)
+    assert json.loads(js) == pytest.approx(expected, abs=1e-12, rel=0)
 
 
 def test_real_teacher(tiny_session: Any):
@@ -113,9 +117,28 @@ def test_portable_features(domain: str, monkeypatch: Any, tmp_path: Any):
     coefficients = {name: 1.0 / (i + 1) for i, name in enumerate(features("", domain))}
     report = replace(report, tier1=replace(report.tier1, weights=coefficients))
     emit(report, tmp_path)
-    source = "import score from './scanner.mjs'; console.log(JSON.stringify(" + json.dumps(examples) + ".map(score)));"
-    output = subprocess.check_output(["node", "--input-type=module", "-e", source], cwd=tmp_path)
-    assert json.loads(output) == pytest.approx([report.score(t) for t in examples], abs=1e-6)
+    if domain == "code":
+        for quote in ('"""', "'''"):
+            doc = (
+                f"def f():\n    {quote}Docstring # text\n"
+                f"for k, v in items:\n\\{quote} still quoted\nexcept ValueError:\n"
+                f"{quote}  # {quote}\n    return 1"
+            )
+            row = features(doc, domain)
+            assert row["loops"] == row["exceptions"] == 0
+            assert row["statements"] == 2 and row["returns"] == 1
+            examples.append(doc)
+        mixed = (
+            'x = "escaped \\" # text"  # """\n'
+            "for item in items:\n"
+            "    msg = '''first\nwhile hidden:\n# last''' + 'escaped \\' quote'\n"
+            "    raise ValueError(msg)\n"
+            '"""unfinished\nexcept Hidden:\nfor x in items:'
+        )
+        row = features(mixed, domain)
+        assert row["loops"] == row["exceptions"] == 1
+        examples.append(mixed)
+    _assert_scanners(report, examples, tmp_path)
 
 
 def test_constant_teacher_and_bias_only_budget(monkeypatch: Any):
@@ -140,3 +163,65 @@ def test_constant_teacher_and_bias_only_budget(monkeypatch: Any):
         assert tier.heldout_auroc is None and tier.heldout_spearman is None
         assert not tier.weights and tier.bias == pytest.approx(mean)
     json.dumps(report.to_dict(), allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    ("positive_ranks", "predicted", "expected"),
+    [
+        ({2, 5, 7, 10}, [2, 1, 3, 5, 4, 6, 7, 8, 9, 10], 0.0),  # chance despite positive R²
+        ({2, 5, 7, 10}, list(range(11, 21)), 1.0),  # perfect ranking, negative R²
+        ({1, 2, 9, 10}, list(range(1, 11)), None),  # teacher at chance
+        ({1, 2, 3, 4}, list(range(1, 11)), None),  # teacher below chance
+    ],
+)
+def test_labeled_saturation(monkeypatch: Any, positive_ranks: set[int], predicted: list[int], expected: float | None):
+    indices = list(range(20))
+    random.Random(0).shuffle(indices)
+    texts, scores, labels = [""] * 20, [0.0] * 20, [0] * 20
+    for j, i in enumerate(indices):
+        rank = j % 10 + 1
+        scores[i] = float(rank)
+        labels[i] = int(rank in positive_ranks)
+        texts[i] = "word " * (predicted[j] if j < 10 else rank)
+    coords = [{"L1.0": s} for s in scores]
+    monkeypatch.setattr("drowse.compile_out.distill._teacher", lambda *_: (scores, coords, [1], 10.0))
+    host: Any = SimpleNamespace(model_id="test")
+    report = compile_probe_out(host, "truth", texts, labels=labels, holdout_frac=0.5, fidelity_threshold=0.8)
+    assert report.tier1_saturated and report.fidelity == expected
+    assert f"auroc_fidelity={expected}" in report.boundary
+    assert f"heldout_r2={report.tier1.heldout_r2}" in report.boundary
+    assert report.tier1.heldout_r2 is not None
+    if expected == 0:
+        assert report.tier1.heldout_auroc == 0.5 and report.teacher_auroc == pytest.approx(14 / 24)
+        assert report.tier1.heldout_r2 > 0
+    elif expected == 1:
+        assert report.tier1.heldout_r2 < 0
+
+
+def test_noisy_collinear_fit_ignores_singletons(monkeypatch: Any):
+    import numpy as np
+
+    rng = np.random.default_rng(17)
+    indices = list(range(90))
+    random.Random(0).shuffle(indices)
+    train = indices[27:]
+    x = rng.normal(size=90)
+    scores = 3 * x + rng.normal(scale=0.4, size=90)
+    scores[train[0]] += 17.3
+    rows = []
+    for i, value in enumerate(x):
+        rows.append({
+            "signal": value,
+            "near_copy": value + rng.normal(scale=1e-5 if i in train else 0.2),
+            "empty_handlers": int(i == train[0]) if i in train else 7,
+            **{f"noise{j}": rng.normal() for j in range(12)},
+        })
+    monkeypatch.setattr("drowse.compile_out.distill.features", lambda text, _: rows[int(text)])
+    monkeypatch.setattr("drowse.compile_out.distill._teacher", lambda *_: (scores, rows, [1], 10.0))
+    host: Any = SimpleNamespace(model_id="test")
+    report = compile_probe_out(host, "truth", list(map(str, range(90))), domain="code")
+    assert report.heldout_indices == indices[:27]
+    for rule in (report.tier1, report.tier2):
+        assert "empty_handlers" not in rule.weights
+        assert len(rule.weights) < 11
+        assert rule.heldout_r2 is not None and rule.heldout_r2 > 0.8

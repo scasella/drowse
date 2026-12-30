@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 from dataclasses import dataclass
 from typing import Any
@@ -47,6 +48,11 @@ class PackedKV:
     scales: Any
     dtype: Any
     policy: GTKVPolicy
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> PackedKV:
+        # Both backend snapshots and PrefixCache borrows fork the layer
+        # buffers. The immutable MLX dtype cannot be pickled.
+        return PackedKV(copy.deepcopy(self.codes, memo), copy.deepcopy(self.scales, memo), self.dtype, self.policy)
 
     @property
     def nbytes(self) -> int:

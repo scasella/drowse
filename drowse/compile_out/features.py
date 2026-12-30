@@ -3,6 +3,38 @@
 import math
 import re
 from collections import Counter
+from collections.abc import Iterator
+
+
+def _code_lines(lines: list[str]) -> Iterator[str]:
+    """Mask literals and comments, carrying triple quotes across lines."""
+    quote = ""
+    for line in lines:
+        clean = []
+        i = 0
+        while i < len(line):
+            c = line[i]
+            if quote:
+                if c == "\\":
+                    i += 2
+                    continue
+                if line.startswith(quote, i):
+                    i += len(quote)
+                    quote = ""
+                    continue
+            elif c == "#":
+                break
+            elif c in ("'", '"'):
+                quote = c * 3 if line.startswith(c * 3, i) else c
+                clean.append(" ")
+                i += len(quote)
+                continue
+            else:
+                clean.append(c)
+            i += 1
+        if len(quote) == 1:
+            quote = ""
+        yield "".join(clean).replace("\t", "    ")
 
 
 def features(text: str, domain: str) -> dict[str, float]:
@@ -38,7 +70,7 @@ def features(text: str, domain: str) -> dict[str, float]:
         )
     elif domain == "code":
         # Reduced statement tree. Each stack entry is an enclosing suite
-        # (indent, node index). Ignore comments and simple string literals. This
+        # (indent, node index). Ignore comments and string literals. This
         # grammar also accepts incomplete snippets in logs and editor buffers.
         # Store the portable AST as (kind, parent index). A parent index
         # lets us count direct handler exits without retaining source text.
@@ -46,8 +78,7 @@ def features(text: str, domain: str) -> dict[str, float]:
         suites: list[tuple[int, int]] = []
         depth = branches = loops = exceptions = returns = functions = nested_returns = 0
         names: set[str] = set()
-        for line in lines:
-            clean = re.sub(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*""", " ", line.replace("\t", "    "))
+        for clean in _code_lines(lines):
             tokens = re.findall("[A-Za-z_][A-Za-z_0-9]*", clean)
             if not tokens:
                 continue

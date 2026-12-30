@@ -148,29 +148,48 @@ def _teacher(
 
 
 def _fit(rows: list[dict[str, float]], y: np.ndarray, cap: int) -> tuple[float, dict[str, float]]:
-    """Orthogonal matching pursuit. Fold train-only centering/scaling into the rule."""
+    """Ridge-refit OMP. Select the support size and penalty by training GCV."""
     keys = list(rows[0])
     X = np.array([[row[k] for k in keys] for row in rows], dtype=float)
+    n = len(rows)
     mu, sigma = X.mean(0), X.std(0)
-    sigma[sigma == 0] = 1
-    Z = (X - mu) / sigma
-    target = residual = y - y.mean()
+    # Require two departures from the typical value on larger splits. This
+    # excludes both one-off counts and indicators missing in just one row.
+    tol = 1e-12 * np.maximum(1, np.abs(mu))
+    eligible = sigma > tol
+    if n >= 10:
+        eligible &= np.count_nonzero(np.abs(X - np.median(X, axis=0)) > tol, axis=0) >= 2
+    Z = np.zeros_like(X)
+    Z[:, eligible] = (X[:, eligible] - mu[eligible]) / sigma[eligible]
+    bias = float(y.mean())
+    target = residual = y - bias
     chosen: list[int] = []
     weights: dict[str, float] = {}
-    bias = float(y.mean())
-    for _ in range(min(cap - 1, len(keys), len(rows) - 1)):
+    penalties = np.array([1e-4, 1e-2, 0.1, 1.0, 10.0])
+    # The unpenalized intercept consumes one degree of freedom even at k=0.
+    best = (target @ target) / (n - 1) ** 2
+    for _ in range(min(cap - 1, int(eligible.sum()), n - 1)):
         correlation = np.abs(Z.T @ residual)
         correlation[chosen] = 0
         i = int(correlation.argmax())
         if correlation[i] <= 1e-10 * np.linalg.norm(target):
             break
         chosen.append(i)
-        design = Z[:, chosen]
-        coef = np.linalg.lstsq(design, target, rcond=1e-9)[0]
-        residual = target - design @ coef
-        w = coef / sigma[chosen]
-        bias = float(y.mean() - w @ mu[chosen])
-        weights = {keys[j]: float(v) for j, v in zip(chosen, w, strict=True)}
+        # One SVD gives all five ridge fits and their effective degrees of
+        # freedom, even when the selected columns are collinear.
+        u, singular, vt = np.linalg.svd(Z[:, chosen], full_matrices=False)
+        scale = singular[:, None] / (singular[:, None] ** 2 + penalties)
+        coef = scale * (u.T @ target)[:, None]
+        errors = target[:, None] - u @ (singular[:, None] * coef)
+        df = (singular[:, None] * scale).sum(axis=0)
+        gcv = (errors ** 2).sum(axis=0) / (n - 1 - df) ** 2
+        j = int(gcv.argmin())
+        residual = errors[:, j]
+        if gcv[j] < best:
+            best = gcv[j]
+            w = (vt.T @ coef[:, j]) / sigma[chosen]
+            bias = float(y.mean() - w @ mu[chosen])
+            weights = {keys[k]: float(v) for k, v in zip(chosen, w, strict=True)}
     return bias, weights
 
 
@@ -239,18 +258,27 @@ def compile_probe_out(
         return Rule(bias, weights, r2, rho, _auc(pred, binary), elapsed, teacher_us / elapsed)
 
     tier1, tier2 = distill(True), distill(False)
-    if labels is not None and teacher_auc is not None and teacher_auc > 0.5 and tier1.heldout_auroc is not None:
-        metric, fidelity = "AUROC ratio", tier1.heldout_auroc / teacher_auc
+    r2 = tier1.heldout_r2
+    if labels is not None and teacher_auc is not None:
+        metric = "Excess AUROC retention"
+        auc = tier1.heldout_auroc
+        fidelity = (auc - 0.5) / (teacher_auc - 0.5) if teacher_auc > 0.5 and auc is not None else None
+        saturated = fidelity is None or fidelity < fidelity_threshold or r2 is None or r2 <= 0
+        boundary = f"auroc_fidelity={fidelity}, heldout_r2={r2}. "
+        if fidelity is None:
+            boundary += f"Teacher AUROC ({teacher_auc}) must exceed chance (0.5)."
+        elif saturated:
+            boundary += f"Tier 1 requires excess AUROC retention ≥ {fidelity_threshold} and positive held-out R²."
     else:
-        metric, fidelity = "R²", tier1.heldout_r2
-    saturated = fidelity is None or fidelity < fidelity_threshold
-    boundary = (
-        "Constant held-out teacher scores leave fidelity undefined."
-        if fidelity is None
-        else f"Surface features fell below the requested {metric} threshold. Keep the encoder and inspect Tier 2."
-        if saturated
-        else "Threshold met on this holdout only. Validate on new sources before deployment."
-    )
+        metric, fidelity = "R²", r2
+        saturated = fidelity is None or fidelity < fidelity_threshold
+        boundary = "Constant held-out teacher scores leave fidelity undefined." if fidelity is None else (
+            f"heldout_r2={r2} fell below {fidelity_threshold}." if saturated else ""
+        )
+    if saturated:
+        boundary += " Keep the encoder and inspect Tier 2."
+    else:
+        boundary += "Threshold met on this holdout only. Validate on new sources before deployment."
     return CompileReport(
         host.model_id,
         selector,

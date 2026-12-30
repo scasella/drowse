@@ -95,7 +95,13 @@ def token_ids(host: Any, value: TokenInput) -> torch.Tensor:
         raise MemorySurgeryError("Expected a non-empty sequence of valid token IDs") from exc
     if ids.ndim == 1:
         ids = ids.unsqueeze(0)
-    vocab = host.model.get_input_embeddings().weight.shape[0]
+    get_embeddings = getattr(host.model, "get_input_embeddings", None)
+    embeddings = get_embeddings() if callable(get_embeddings) else None
+    shape = getattr(getattr(embeddings, "weight", None), "shape", ())
+    # MLXSessionModel exposes the checkpoint config without a torch embedding.
+    vocab = shape[0] if shape else getattr(getattr(host.model, "config", None), "vocab_size", None)
+    if not isinstance(vocab, int) or vocab <= 0:
+        raise MemorySurgeryError("Cannot validate token IDs without a model vocabulary size")
     if (ids.ndim != 2 or ids.shape[0] != 1 or not ids.numel()
             or ids.dtype not in (torch.long, torch.int32)
             or ids.min() < 0 or ids.max() >= vocab):

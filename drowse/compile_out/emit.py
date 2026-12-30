@@ -14,6 +14,39 @@ if TYPE_CHECKING:
     from .distill import CompileReport
 
 _JS = r"""
+function* codeLines(lines) {
+  let quote = "";
+  for (const line of lines) {
+    let clean = "", i = 0;
+    while (i < line.length) {
+      const c = line[i];
+      if (quote) {
+        if (c === "\\") {
+          i += 2;
+          continue;
+        }
+        if (line.startsWith(quote, i)) {
+          i += quote.length;
+          quote = "";
+          continue;
+        }
+      } else if (c === "#") {
+        break;
+      } else if (c === "'" || c === '"') {
+        quote = line.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+        clean += " ";
+        i += quote.length;
+        continue;
+      } else {
+        clean += c;
+      }
+      i++;
+    }
+    if (quote.length === 1) quote = "";
+    yield clean.replace(/\t/g, "    ");
+  }
+}
+
 function features(text, domain) {
   const words = text.match(/[a-zA-Z_][a-zA-Z_0-9]*/g) || [];
   const counts = new Map();
@@ -46,8 +79,7 @@ function features(text, domain) {
   } else if (domain === "code") {
     const nodes = [], suites = [], names = new Set();
     let depth=0, branches=0, loops=0, exceptions=0, returns=0, functions=0, nested_returns=0;
-    for (const line of lines) {
-      const clean = line.replace(/\t/g,"    ").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*/gs," ");
+    for (const clean of codeLines(lines)) {
       const tokens = clean.match(/[a-zA-Z_][a-zA-Z_0-9]*/g);
       if (!tokens) continue;
       for (const t of tokens) names.add(t);

@@ -975,12 +975,15 @@ statement tree shared by the two scanners. It can read fragments and
 doesn't implement Python's full string and continuation grammar. Tier 2
 takes precomputed whitened `subspace_coords_per_layer` entries keyed by
 `L{layer}.{axis}`, with zero-based axes. Its timing excludes the encoder.
-Both rules predict the teacher score. With binary labels and a teacher
-AUROC above chance, the saturation test uses the ratio of scanner to
-teacher AUROC. Otherwise it uses held-out R². Without labels, AUROC measures
-agreement with the training-median split. A saturated scanner fell short
-or had undefined fidelity. Check the reported metrics before using either
-rule on another corpus.
+Both rules predict the teacher score. Ridge-regularized matching pursuit
+selects the features and penalty using only the training split. With both
+labels present on the holdout, Tier 1 must retain the requested fraction of
+the teacher's AUROC above chance, `(scanner_auc - 0.5) / (teacher_auc - 0.5)`,
+and have positive held-out R². A teacher at or below chance makes this
+ratio undefined and the scanner saturated. With one class or no labels,
+the threshold applies to held-out R². Without labels, AUROC measures
+agreement with the training-median split. Check the reported metrics
+before using either rule on another corpus.
 
 ```python
 from drowse.reflex import ReflexSpec, backfill_probe_on_path, generate_with_reflex

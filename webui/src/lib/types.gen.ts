@@ -123,6 +123,24 @@ export interface AnatomyUnit {
   activation_over_scale: number | null;
 }
 
+export interface AttestationJSON {
+  auditor_id: string;
+  model: string;
+  verdict: "APPROVED" | "VETOED";
+  findings: string[];
+  bundle_sha256: string;
+  timestamp_utc: string;
+  algorithm: string;
+  signature: string;
+}
+
+export interface AuditTicketJSON {
+  audit_id: string;
+  bundle_sha256: string;
+  workspace_revision: number | null;
+  read_only: boolean;
+}
+
 /** ``CastMember.to_dict()`` plus the server-derived ``origin``. */
 export interface CastMemberJSON {
   recipe: RecipeJSON | null;
@@ -167,6 +185,7 @@ export interface CorrelationData {
 }
 
 export interface CrossedS4JSON {
+  result_id?: string;
   protocol: "crossed_s4";
   n_items: number;
   recall: number;
@@ -736,7 +755,17 @@ export interface ModelArchitectureJSON {
   parameters: number;
 }
 
+export interface ModelXRayJSON {
+  model_id: string;
+  seed: number;
+  checks: Record<string, unknown>;
+  loaded_model_fingerprint: string | null;
+  model_source_fingerprint: string | null;
+  result_id: string;
+}
+
 export interface MultiFoilJSON {
+  result_id?: string;
   protocol: "multi_foil";
   n_items: number;
   n_families: number;
@@ -765,6 +794,7 @@ export interface NodeDiffJSON {
 }
 
 export interface NullArenaJSON {
+  result_id?: string;
   selector: string;
   alpha: number;
   seed: number;
@@ -1215,6 +1245,7 @@ export interface SourcesResponse {
 }
 
 export interface StabilityEnvelopeJSON {
+  result_id?: string;
   selector: string;
   points: EnvelopePointJSON[];
   safe_max_alpha: number | null;
@@ -1716,4 +1747,28 @@ export interface VectorInfo {
   name: string;
   layers: number[];
   metadata: Record<string, unknown>;
+}
+
+export interface WitnessReplayJSON {
+  total: number;
+  exact_matches: number;
+  exact_match_rate: number;
+  max_logprob_drift: number;
+  max_logit_drift: number | null;
+  max_metric_drift: number;
+}
+
+export interface WitnessSealJSON {
+  bundle_sha256: string;
+  filename: string;
+  protocol: string;
+}
+
+export interface WitnessVerificationJSON {
+  status: string;
+  tamper_detected: boolean;
+  discrepancies: number;
+  findings: string[];
+  summary: Record<string, unknown>;
+  predicates: Record<string, boolean>;
 }

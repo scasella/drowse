@@ -31,8 +31,8 @@ from __future__ import annotations
 import json
 import threading
 import weakref
-from collections.abc import Callable, Mapping
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -144,6 +144,16 @@ class ArtifactRegistry:
     def manifolds(self) -> Mapping[str, Manifold]:
         """Read-only view of the loaded manifolds (registry key → Manifold)."""
         return MappingProxyType(self._manifolds)
+
+    @contextmanager
+    def temporary_loads(self) -> Iterator[None]:
+        """Keep lazy loads local to an experiment under the model lock."""
+        profiles, manifolds = self._profiles, self._manifolds
+        self._profiles, self._manifolds = profiles.copy(), manifolds.copy()
+        try:
+            yield
+        finally:
+            self._profiles, self._manifolds = profiles, manifolds
 
     # --------------------------------------------------------- listeners
 

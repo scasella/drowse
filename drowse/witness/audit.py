@@ -1,0 +1,153 @@
+"""Local, capability-scoped audit tickets and detached, server-authenticated verdicts."""
+
+from __future__ import annotations
+
+import hmac
+import os
+import secrets
+from dataclasses import dataclass
+from pathlib import Path
+from threading import RLock
+from typing import Any
+
+from drowse.base.atomic import artifact_lock, write_bytes_atomic
+from drowse.base.integrity import is_sha256_digest
+
+from .bundle import MAX_BYTES, Evidence, Row, bundle_bytes, canonical, sha256, utc_now
+from .errors import AuditDenied, WitnessConflict, WitnessError
+
+TOKEN_PREFIX = "drowse_audit_v1"  # Whole base64 quanta for the WebSocket subprotocol.
+
+
+@dataclass(frozen=True)
+class AuditTicket:
+    audit_id: str
+    bundle_sha256: str
+    workspace_revision: int | None
+    read_only: bool = True
+
+
+class AuditStore:
+    """One app's short-lived capabilities. Only explicitly sealed runs persist."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self._lock = RLock()
+        self._tickets: dict[str, AuditTicket] = {}
+        self._runs: dict[str, tuple[Evidence, int]] = {}
+        self._snapshots: dict[str, bytes] = {}
+
+    def retain(self, evidence: Evidence) -> str:
+        size = len(canonical(vars(evidence)))
+        if size > MAX_BYTES:
+            raise WitnessError("Experiment too large for witness capture")
+        key = secrets.token_urlsafe(24)
+        with self._lock:
+            self._runs[key] = evidence, size
+            while len(self._runs) > 32 or sum(size for _, size in self._runs.values()) > MAX_BYTES:
+                self._runs.pop(next(iter(self._runs)))
+        return key
+
+    def result(self, key: str) -> Evidence:
+        with self._lock:
+            if key not in self._runs:
+                raise WitnessError("Unknown or expired result_id")
+            return self._runs[key][0]
+
+    def path(self, digest: str) -> Path:
+        if not is_sha256_digest(digest):
+            raise WitnessError("Invalid bundle digest")
+        return self.root / f"{digest}.drowse-witness.zip"
+
+    def seal(self, evidence: Evidence, **kwargs: Any) -> Row:
+        data = bundle_bytes(**vars(evidence), **kwargs)
+        digest = sha256(data)
+        dest = self.path(digest)
+        write_bytes_atomic(dest, data)
+        return dict(bundle_sha256=digest, filename=dest.name, protocol=evidence.protocol)
+
+    def _read(self, digest: str) -> bytes:
+        path = self.path(digest)
+        if not path.is_file() or path.is_symlink():
+            raise WitnessError("No such sealed bundle")
+        with path.open("rb") as f:
+            data = f.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES or sha256(data) != digest:
+            raise WitnessConflict("Sealed bundle changed")
+        return data
+
+    def open(
+        self, *, digest: str | None = None, revision: int | None = None, snapshot: Evidence | None = None
+    ) -> AuditTicket:
+        if digest is not None:
+            self._read(digest)
+        elif snapshot is None or revision is None:
+            raise WitnessError("Choose a sealed bundle or a workspace revision")
+        else:
+            data = bundle_bytes(**vars(snapshot))
+            digest = sha256(data)
+            with self._lock:
+                self._snapshots[digest] = data
+                while sum(map(len, self._snapshots.values())) > MAX_BYTES or len(self._snapshots) > 32:
+                    self._snapshots.pop(next(iter(self._snapshots)))
+        ticket = AuditTicket(TOKEN_PREFIX + secrets.token_urlsafe(32), digest, revision)
+        with self._lock:
+            self._tickets[ticket.audit_id] = ticket
+            if len(self._tickets) > 1024:
+                self._tickets.pop(next(iter(self._tickets)))
+        return ticket
+
+    def has_ticket(self, audit_id: str) -> bool:
+        with self._lock:
+            ticket = self._tickets.get(audit_id)
+            return ticket is not None and (ticket.workspace_revision is None or ticket.bundle_sha256 in self._snapshots)
+
+    def resolve(self, audit_id: str, revision: int) -> tuple[AuditTicket, bytes]:
+        with self._lock:
+            ticket = self._tickets.get(audit_id)
+            if ticket is None:
+                raise AuditDenied("Unknown or expired audit ticket")
+            if ticket.workspace_revision is not None:
+                if revision != ticket.workspace_revision:
+                    raise WitnessConflict("Workspace revision changed")
+                data = self._snapshots.get(ticket.bundle_sha256)
+                if data is None:
+                    raise AuditDenied("Workspace snapshot expired")
+                return ticket, data
+        return ticket, self._read(ticket.bundle_sha256)
+
+    def _mac(self, record: Row) -> str:
+        path = self.root / "attestation.key"
+        with artifact_lock(path):
+            if not path.exists():
+                write_bytes_atomic(path, secrets.token_bytes(32))
+            key = path.read_bytes()
+        return hmac.digest(key, canonical(record), "sha256").hex()
+
+    def authentic(self, record: Row) -> bool:
+        fields = dict(record)
+        signature = fields.pop("signature", "")
+        return isinstance(signature, str) and signature.isascii() and hmac.compare_digest(signature, self._mac(fields))
+
+    def sign(
+        self, audit_id: str, revision: int, *, auditor_id: str, model: str, verdict: str, findings: list[str]
+    ) -> Row:
+        ticket, _ = self.resolve(audit_id, revision)
+        if verdict not in {"APPROVED", "VETOED"} or not auditor_id.strip() or not model.strip():
+            raise WitnessError("Expected auditor, model and verdict")
+        record: Row = dict(
+            auditor_id=auditor_id,
+            model=model,
+            verdict=verdict,
+            findings=findings,
+            bundle_sha256=ticket.bundle_sha256,
+            timestamp_utc=utc_now(),
+            algorithm="HMAC-SHA256",
+        )
+        record["signature"] = self._mac(record)
+        path = self.root / f"{ticket.bundle_sha256}.attestations.jsonl"
+        with artifact_lock(path), path.open("ab") as handle:
+            handle.write(canonical(record) + b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        return record

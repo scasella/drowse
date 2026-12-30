@@ -37,9 +37,9 @@ def _all_paths() -> list[tuple[str, ...]]:
     return out
 
 
-def test_exactly_nine_top_level_verbs() -> None:
+def test_top_level_verbs() -> None:
     assert set(_subparsers(build_parser())) == {
-        "serve", "manifold", "pack", "config", "experiment", "template", "lens", "sae", "unit",
+        "serve", "manifold", "pack", "config", "experiment", "template", "lens", "sae", "unit", "witness",
     }
 
 
@@ -79,7 +79,7 @@ def test_short_flags_keep_one_meaning_tree_wide() -> None:
 
 @pytest.mark.parametrize("argv", [
     [], ["manifold"], ["pack"], ["pack", "export"], ["template"], ["lens"],
-    ["sae"], ["experiment"], ["experiment", "transcript"], ["config"], ["unit"],
+    ["sae"], ["experiment"], ["experiment", "transcript"], ["config"], ["unit"], ["witness"],
 ])
 def test_bare_group_prints_its_help_and_exits_zero(
     argv: list[str], capsys: pytest.CaptureFixture[str],

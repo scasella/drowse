@@ -303,6 +303,15 @@ export const apiManifolds = {
   },
 };
 
+export const apiWitness: import("./runtime/contracts").RuntimeWitnessService = {
+  seal: body => request("/drowse/v1/witness/seal", jsonBody(body)),
+  openAudit: body => request("/drowse/v1/witness/audit/open", jsonBody(body)),
+  verify: body => request("/drowse/v1/witness/verify", jsonBody(body)),
+  replay: body => request("/drowse/v1/witness/replay", jsonBody(body)),
+  sign: body => request("/drowse/v1/witness/sign", jsonBody(body)),
+  xray: body => request("/drowse/v1/witness/xray", jsonBody(body)),
+};
+
 export const apiVerify: import("./runtime/contracts").RuntimeVerifyService = {
   envelope: body => request("/drowse/v1/verify/envelope", jsonBody(body)),
   nullTest: body => request("/drowse/v1/verify/null-test", jsonBody(body)),

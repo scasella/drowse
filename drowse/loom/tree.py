@@ -38,7 +38,7 @@ from contextlib import suppress
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, BinaryIO, Callable, Iterator, Literal, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterator, Literal, Mapping, Sequence, cast
 
 from drowse.events import EventBus, LoomMutated
 from drowse.generation.results import FINISH_REASONS, FinishReason
@@ -59,6 +59,11 @@ from drowse.readout.measurements import (
     ROW_GEOMETRY_KEYS,
     Measurements,
 )
+
+if TYPE_CHECKING:
+    from drowse import _core
+    from drowse.generation.decode import GenerationConfig
+
 
 # ---------------------------------------------------------------------------
 # ulid — tiny inline implementation
@@ -433,6 +438,20 @@ def _check_prompt_capture(
         raise LoomTreeError("a prompt capture's thinking channel must precede its visible one")
 
 
+@dataclass(frozen=True)
+class LiveGeneration:
+    """Transient provenance for sealing a live reply. Never serialized to a tree.
+
+    Hold only the immutable core program shared by same-plan replies. Holding
+    the executor plan would pin its device allocations after cache eviction.
+    """
+
+    program: _core.Program | None
+    raw: bool
+    config: GenerationConfig
+    forced_prefix: bool
+
+
 @dataclass
 class LoomNode:
     """A single node in the loom tree.
@@ -514,6 +533,7 @@ class LoomNode:
     # generated node and an authored one no generation has measured yet.
     # Persisted in the token sidecar beside the rows it anchors.
     prompt_capture: PromptCapture | None = None
+    live_generation: LiveGeneration | None = field(default=None, repr=False, compare=False)
 
     @property
     def steering_expr(self) -> str | None:
@@ -1127,6 +1147,7 @@ class LoomTree:
             node.tokens = []
             node.thinking_tokens = []
             node.recipe = recipe
+            node.live_generation = None
             node.aggregate_readings = {}
             node.aggregate_measurements = None
             node.applied_steering = None
@@ -1334,6 +1355,7 @@ class LoomTree:
             node.thinking_tokens = None
             node.prompt_capture = None
             node.recipe = None
+            node.live_generation = None
             node.aggregate_readings = {}
             node.aggregate_measurements = None
             node.applied_steering = None

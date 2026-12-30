@@ -550,6 +550,87 @@ The native POST routes are `/drowse/v1/verify/envelope`, `/drowse/v1/verify/null
 and `/drowse/v1/verify/counterbalanced`. The Python functions live in
 `drowse.verify`. Dashboard actions require the local HTTP runtime.
 
+### Witness bundles and model X-Ray
+
+Run a seven-check scan, save a standalone HTML card and seal the raw evidence.
+The second command checks the bundle without loading a model or importing
+PyTorch or Transformers. Replay needs the original model and steering artifacts.
+
+```bash
+drowse experiment xray MODEL -o scan.json --html card.html --seal scan.drowse-witness.zip
+drowse witness verify scan.drowse-witness.zip
+drowse witness replay MODEL scan.drowse-witness.zip
+```
+
+The scan measures unembedding anomalies, document-boundary bleed, restricted
+choice preferences, recall and rule tracking, confidence against a probe,
+steering stability and decode parity. It checks cosine similarity for up to
+4,096 pairs per projection bucket on each of two shifted grids. Large buckets
+can still hide duplicates. The confidence
+check uses four yes/no questions and reports the selected geometry probe.
+Its sigmoid margin is a diagnostic heuristic. Use `-p epistemic` to attach
+epistemic probes. Missing probes and directions have explicit skip statuses.
+
+In Python, `drowse.witness.capture` exposes `capture_envelope`,
+`capture_null_arena` and `capture_counterbalanced`. They return the original
+experiment result and its evidence. For example, with a fitted selector and
+an open session, pin a directional claim like this.
+
+```python
+from drowse.verify import PromptMarginScorer
+from drowse.witness import SplitLockbox, verify_witness_bundle
+from drowse.witness.capture import capture_null_arena
+
+result, evidence = capture_null_arena(
+    session, selector, scorer=PromptMarginScorer(["How was the show?"], "funny", "dull"),
+    n_nulls=99, seed=7,
+)
+path = evidence.seal(
+    "run.drowse-witness.zip",
+    split_lockbox=SplitLockbox().append("dev", ["A different question"]),
+    claims=[dict(id="lift", metric="target_delta", op=">", threshold=0,
+                 claimed_value=result.target_delta)],
+)
+print(verify_witness_bundle(path).to_dict())
+```
+
+Use a path without the `.zip` suffix for a directory. For custom scores,
+`drowse witness seal spec.json -o run.zip` accepts a JSON object such as
+`{"protocol":"custom","receipts":[{"item_id":"trial-1","score":0.8}]}`.
+Score-only receipts support offline verification. Live replay requires
+replayable prompts and outputs. The verifier compares every declared
+aggregate with the receipts, then tests predicates against the recomputed
+values. Keep the ZIP digest separately to detect replacement of the entire
+bundle, including its manifest. Bundles contain prompts and model outputs.
+
+### Read-only audit
+
+All actions below are POST requests under `/drowse/v1/witness/`.
+
+1. Call `xray` or pass `"capture": true` to a Phase 1 verification route.
+   Send the returned `result_id` to `seal`, optionally with `claims` and
+   `split_lockbox`. An empty seal request captures the live Loom path.
+   Seal before editing turns or restoring a tree. Paths containing forced
+   prefixes, including assistant prefills and same-role continuations, cannot
+   be sealed because their recipes omit the forced tokens. Only live replies retain
+   the exact program and resolved sampling defaults. Captured experiment
+   handles are temporary. Sealed ZIPs live in `$DROWSE_HOME/witness/`.
+2. Call `audit/open` with the sealed `bundle_sha256` or the active
+   `workspace_revision` (integer Loom revision). A workspace ticket expires
+   on a revision change. Share only the resulting `audit_id` with the reviewer.
+3. Use that ticket as the bearer credential with an empty JSON body for
+   `verify` and `replay`. For `sign`, supply `auditor_id`, `model`, `findings`
+   (a string array) and `verdict` (`APPROVED` or `VETOED`). A client using
+   normal server credentials can instead pass `audit_id` in the JSON body.
+   The server authenticates each appended verdict with a local HMAC-SHA256
+   key. Auditor names are self-reported. The log is a separate
+   `<digest>.attestations.jsonl` file. Protect `attestation.key`.
+
+Configure a server API key when separating roles. A keyless loopback server
+allows ordinary local calls without a ticket. In WebMCP select the
+`witness` group. Opening an audit restricts agent actions in that tab until
+reload, so use separate tabs for proposing and reviewing.
+
 ## HTTP APIs
 
 The same `drowse serve` process exposes four surfaces on one port:

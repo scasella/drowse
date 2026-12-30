@@ -1,4 +1,5 @@
 import type {
+  AuditTicketJSON, WitnessSealJSON, WitnessVerificationJSON, WitnessReplayJSON, AttestationJSON, ModelXRayJSON,
   CorrelationData, CrossedS4JSON, MultiFoilJSON, NullArenaJSON, StabilityEnvelopeJSON,
   CreateDiscoverManifoldRequest,
   CreateManifoldFromTemplateRequest,
@@ -727,20 +728,37 @@ export interface InstalledInstrumentPackActivationResult {
 /** Optional local-model experiments. Hosted and fake runtimes can omit this service. */
 export interface RuntimeVerifyService {
   envelope(body: {
+    capture?: boolean;
     selector: string; prompts: string[]; alphas?: string | number[]; max_tokens?: number;
     thresholds?: { kl_ceiling?: number; repetition_ceiling?: number; entropy_floor?: number };
   }): Promise<StabilityEnvelopeJSON>;
   nullTest(body: {
+    capture?: boolean;
     selector: string; alpha?: number; n_nulls?: number; seed?: number; layers?: number[] | string;
     template?: string; value?: string; prompts?: string[]; positive?: string; negative?: string; probe?: string;
   }): Promise<NullArenaJSON>;
   counterbalanced(body: {
+    capture?: boolean;
     protocol: "crossed_s4" | "multi_foil"; items: Record<string, unknown>[]; steering?: string;
     template?: string; clause_bias_threshold?: number; n_bootstrap?: number; seed?: number;
   }): Promise<CrossedS4JSON | MultiFoilJSON>;
 }
 
+export interface RuntimeWitnessService {
+  seal(body: {
+    result_id?: string; expected_revision?: number;
+    claims?: { id: string; metric: string; op: ">=" | "<=" | ">" | "<" | "=="; threshold: number; claimed_value: number }[];
+    split_lockbox?: { dev_hashes?: string[]; eval_hashes?: string[]; excluded_hashes?: string[] };
+  }): Promise<WitnessSealJSON>;
+  openAudit(body: { bundle_sha256: string } | { workspace_revision: number }): Promise<AuditTicketJSON>;
+  verify(body: { audit_id: string }): Promise<WitnessVerificationJSON>;
+  replay(body: { audit_id: string }): Promise<WitnessReplayJSON>;
+  sign(body: { audit_id: string; auditor_id: string; model: string; verdict: "APPROVED" | "VETOED"; findings: string[] }): Promise<AttestationJSON>;
+  xray(body: { checks?: string[]; seed?: number; include_envelope?: boolean; max_tokens?: number; expected_revision?: number }): Promise<ModelXRayJSON>;
+}
+
 export interface RuntimeClient {
+  readonly witness?: RuntimeWitnessService;
   readonly verify?: RuntimeVerifyService;
   readonly mode: RuntimeMode;
   readonly sessions: RuntimeSessionsService;
@@ -755,6 +773,7 @@ export interface RuntimeClient {
 }
 
 export interface RuntimeServiceMap {
+  witness: RuntimeWitnessService;
   verify: RuntimeVerifyService;
   sessions: RuntimeSessionsService;
   profiles: RuntimeProfilesService;
@@ -768,6 +787,7 @@ export interface RuntimeServiceMap {
 export type RuntimeServiceName = keyof RuntimeServiceMap;
 
 export const RUNTIME_SERVICE_METHODS = Object.freeze({
+  witness: Object.freeze({ seal: true, openAudit: true, verify: true, replay: true, sign: true, xray: true }),
   verify: Object.freeze({ envelope: true, nullTest: true, counterbalanced: true }),
   sessions: Object.freeze({
     operationStatus: true,

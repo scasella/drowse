@@ -81,6 +81,7 @@ from drowse.generation.types import (
     GenState,
 )
 from drowse.loom.ops import split_message_list
+from drowse.loom.tree import LiveGeneration
 from drowse.loom.recipe import (
     ComposedCall,
     Recipe,
@@ -894,6 +895,12 @@ class GenerationEngine:
                 )
             if txn.steering_cm is not None:
                 txn.steering_cm.__enter__()
+            if assistant_node_id is not None:
+                installed = self._steering.plan
+                session.tree.get(assistant_node_id).live_generation = LiveGeneration(
+                    installed.program if installed is not None else None,
+                    spec.raw, spec.gen_config, forced_prefix=bool(spec.forced_prefix),
+                )
             use_thinking = spec.use_thinking_req and session.chat_traits.supports_thinking
             input_ids = session.renderer.prepare_input(
                 spec.input,

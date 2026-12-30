@@ -39,7 +39,7 @@ let fileTools: AppTool[] = [];
 let persistenceAttached = false;
 let workspaceEpoch = 0;
 let selectedGroup = "chat";
-const toolGroups = ["chat", "raw", "steering", "saved", "appearance", "models", "artifacts", "templates", "profiles", "conversation", "analysis", "instruments", "files", "interface", "authoring"];
+const toolGroups = ["chat", "raw", "steering", "saved", "appearance", "models", "artifacts", "templates", "profiles", "conversation", "analysis", "instruments", "files", "interface", "authoring", "witness"];
 const alwaysVisible = new Set(["drowse_navigate", "drowse_read_workspace"]);
 
 function groupTools(tools: AppTool[]): AppTool[] {
@@ -172,11 +172,11 @@ export function mountWorkspaceWebMcp(): () => void {
   if (!adapter) return () => {};
   const epoch = ++workspaceEpoch;
   let disposed = false;
-  void Promise.all([import("./workspaceTools"), import("./serviceTools"), import("./generation"), import("../stores/session.svelte")]).then(([ui, services, generation, session]) => {
+  void Promise.all([import("./workspaceTools"), import("./serviceTools"), import("./generation"), import("./witnessTools"), import("../stores/session.svelte")]).then(([ui, services, generation, witness, session]) => {
     if (disposed || epoch !== workspaceEpoch || !adapter) return;
     workspace = { read: ui.readWorkspaceState, revision: ui.workspaceRevision, idle: ui.assertWorkspaceIdle, session: () => session.sessionState.info,
       reconcile: async (id, context) => await services.reconcileServiceJob(id, context) ?? generation.reconcileGenerationJob(id, context),
-      tools: groupTools([...ui.createWorkspaceTools(), ...services.createServiceTools(), ...generation.createGenerationTools()]) };
+      tools: groupTools([...ui.createWorkspaceTools(), ...services.createServiceTools(), ...generation.createGenerationTools(), ...witness.createWitnessTools(ui.workspaceRevision)]) };
     register();
   }).catch(error => adapter?.errors.set("workspace", error instanceof Error ? error.message : "Workspace tools could not load"));
   return () => {

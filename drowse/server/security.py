@@ -24,6 +24,7 @@ from fastapi import HTTPException, Request, WebSocket
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from drowse.witness.audit import TOKEN_PREFIX
 from drowse.server.errors import PRIVATE_PREFIXES, detail_text, protocol_error
 
 DEFAULT_MAX_REQUEST_BYTES = 64 * 1024 * 1024
@@ -107,12 +108,25 @@ def _browser_origin_ok(conn: Request | WebSocket) -> bool:
 def _authenticate(request: Request) -> None:
     """Raise 401/403 unless ``request`` may call the private API."""
     expected = request.app.state.api_key
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if expected and _check_bearer(request.headers, expected):
+        return
+    if scheme.lower() == "bearer" and token.startswith(TOKEN_PREFIX):
+        if not expected and not _local_host_ok(request):
+            raise HTTPException(403, "Untrusted host")
+        if not request.app.state.witness.has_ticket(token):
+            raise HTTPException(403, "Unknown or expired audit ticket")
+        if request.method != "POST" or request.scope["path"] not in {
+            "/drowse/v1/witness/verify", "/drowse/v1/witness/replay", "/drowse/v1/witness/sign",
+        }:
+            raise HTTPException(403, "Audit tickets cannot edit the workspace")
+        request.state.audit_id = token
+        return
     if not expected:
         if not _local_host_ok(request):
             raise HTTPException(403, "Untrusted host; configure an API key for remote access")
         return
-    if not _check_bearer(request.headers, expected):
-        raise HTTPException(401, "Invalid API key")
+    raise HTTPException(401, "Invalid API key")
 
 
 def _scrub_query_credentials(scope: Scope) -> None:
@@ -143,7 +157,12 @@ def ws_auth_ok(websocket: WebSocket) -> bool:
     if not _browser_origin_ok(websocket):
         return False
     if not expected:
-        return True
+        # Browser clients also carry bearer credentials as base64url WS subprotocols.
+        prefix = base64.urlsafe_b64encode(TOKEN_PREFIX.encode()).decode("ascii").rstrip("=")
+        return not (
+            websocket.headers.get("authorization", "").partition(" ")[2].startswith(TOKEN_PREFIX)
+            or any(p.startswith("drowse.auth." + prefix) for p in websocket.scope.get("subprotocols", ()))
+        )
     if _check_bearer(websocket.headers, expected):
         return True
     credentials = [

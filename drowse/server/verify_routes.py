@@ -11,6 +11,7 @@ from drowse.server.response_models import CrossedS4JSON, MultiFoilJSON, NullAren
 from drowse.server.runtime import NativeRequest, run_in_thread, session_lock
 from drowse.store.templates import resolve_template
 from drowse.verify import EnvelopeThresholds, evaluate_stability_envelope, run_null_arena
+from drowse.witness.capture import capture_counterbalanced, capture_envelope, capture_null_arena
 from drowse.verify.counterbalanced import evaluate_items, parse_items
 from drowse.verify.nulls import make_scorer
 
@@ -21,7 +22,11 @@ class Limits(NativeRequest):
     entropy_floor: FiniteFloat = EnvelopeThresholds.entropy_floor
 
 
-class EnvelopeRequest(NativeRequest):
+class ExperimentRequest(NativeRequest):
+    capture: bool = False
+
+
+class EnvelopeRequest(ExperimentRequest):
     selector: str
     prompts: list[str] = Field(min_length=1)
     alphas: str | list[FiniteFloat] = "0:1:0.1"
@@ -29,7 +34,7 @@ class EnvelopeRequest(NativeRequest):
     thresholds: Limits = Field(default_factory=Limits)
 
 
-class TemplateRequest(NativeRequest):
+class TemplateRequest(ExperimentRequest):
     template: str | None = None
 
     @field_validator("template")
@@ -67,12 +72,19 @@ class CounterbalancedRequest(TemplateRequest):
 def register_verify_routes(app: FastAPI) -> None:
     session = app.state.session
 
+    async def response(result: Any, capture: bool) -> dict[str, Any]:
+        if not capture:
+            return result.to_dict()
+        report, evidence = result
+        key = await run_in_thread(app.state.witness.retain, evidence)
+        return {**report.to_dict(), "result_id": key}
+
     @app.post("/drowse/v1/verify/envelope")
     async def envelope(req: EnvelopeRequest) -> StabilityEnvelopeJSON:
         grid = parse_alpha_list(req.alphas) if isinstance(req.alphas, str) else req.alphas
         async with session_lock(app):
             result = await run_in_thread(
-                evaluate_stability_envelope,
+                capture_envelope if req.capture else evaluate_stability_envelope,
                 session,
                 req.selector,
                 req.prompts,
@@ -80,7 +92,7 @@ def register_verify_routes(app: FastAPI) -> None:
                 max_new_tokens=req.max_tokens,
                 thresholds=EnvelopeThresholds(**req.thresholds.model_dump()),
             )
-        return cast(StabilityEnvelopeJSON, result.to_dict())
+        return cast(StabilityEnvelopeJSON, await response(result, req.capture))
 
     @app.post("/drowse/v1/verify/null-test")
     async def null_test(req: NullRequest) -> NullArenaJSON:
@@ -95,7 +107,7 @@ def register_verify_routes(app: FastAPI) -> None:
                 probe=req.probe,
             )
             result = await run_in_thread(
-                run_null_arena,
+                capture_null_arena if req.capture else run_null_arena,
                 session,
                 req.selector,
                 scorer=scorer,
@@ -104,7 +116,7 @@ def register_verify_routes(app: FastAPI) -> None:
                 seed=req.seed,
                 layers=req.layers,
             )
-        return cast(NullArenaJSON, result.to_dict())
+        return cast(NullArenaJSON, await response(result, req.capture))
 
     @app.post("/drowse/v1/verify/counterbalanced")
     async def counterbalanced(req: CounterbalancedRequest) -> CrossedS4JSON | MultiFoilJSON:
@@ -112,7 +124,7 @@ def register_verify_routes(app: FastAPI) -> None:
         async with session_lock(app):
             template = await run_in_thread(resolve_template, req.template) if req.template is not None else None
             result = await run_in_thread(
-                evaluate_items,
+                capture_counterbalanced if req.capture else evaluate_items,
                 session,
                 items,
                 steering=req.steering,
@@ -121,4 +133,4 @@ def register_verify_routes(app: FastAPI) -> None:
                 n_bootstrap=req.n_bootstrap,
                 seed=req.seed,
             )
-        return cast(CrossedS4JSON | MultiFoilJSON, result.to_dict())
+        return cast(CrossedS4JSON | MultiFoilJSON, await response(result, req.capture))

@@ -24,6 +24,7 @@ from drowse.events import (
     EventBus,
 )
 from drowse.generation.compile_runtime import CompiledRuntime
+from drowse.generation.prefix_cache import PrefixCache
 from drowse.generation.types import CallSpec, GenerationStream, GenState
 from drowse.session.engine import GenerationEngine
 from drowse.generation.decode import (
@@ -1116,7 +1117,14 @@ class DrowseSession:
         busy = "verification called while another model use is in flight"
         with self._model_exclusive(busy, phase_msg=busy):
             self._steering_composer.assert_unsteered()
-            yield
+            engine = self._engine
+            previous = engine.prefix_cache, engine.last_result, engine.last_per_token_scores
+            engine.prefix_cache = PrefixCache()
+            try:
+                with self._registry.temporary_loads():
+                    yield
+            finally:
+                engine.prefix_cache, engine.last_result, engine.last_per_token_scores = previous
 
     def extract(
         self,
@@ -1207,6 +1215,12 @@ class DrowseSession:
         :func:`~drowse.steering.composer.resolve_scope_role`).
         """
         return self._steering_composer.open_scope(value, stacklevel=2)
+
+    def steering_program_json(self, value: "str | Steering") -> str:
+        """Lower one resolved expression without installing its hooks."""
+        with self.verification_scope():
+            scope = self.steering(value)
+            return self._steering_composer.plan_for(scope.entries).program.to_json()
 
     # -- Score entry points --
 

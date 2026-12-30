@@ -1346,6 +1346,7 @@ class EnvelopePointJSON(TypedDict):
 
 
 class StabilityEnvelopeJSON(TypedDict):
+    result_id: NotRequired[str]
     selector: str
     points: list[EnvelopePointJSON]
     safe_max_alpha: float | None
@@ -1354,6 +1355,7 @@ class StabilityEnvelopeJSON(TypedDict):
 
 
 class NullArenaJSON(TypedDict):
+    result_id: NotRequired[str]
     selector: str
     alpha: float
     seed: int
@@ -1368,6 +1370,7 @@ class NullArenaJSON(TypedDict):
 
 
 class CrossedS4JSON(TypedDict):
+    result_id: NotRequired[str]
     protocol: Literal["crossed_s4"]
     n_items: int
     recall: float
@@ -1379,6 +1382,7 @@ class CrossedS4JSON(TypedDict):
 
 
 class MultiFoilJSON(TypedDict):
+    result_id: NotRequired[str]
     protocol: Literal["multi_foil"]
     n_items: int
     n_families: int
@@ -1387,3 +1391,54 @@ class MultiFoilJSON(TypedDict):
     ungated_specificity: float
     ci95: list[float]
     p_value: float
+
+
+class WitnessSealJSON(TypedDict):
+    bundle_sha256: str
+    filename: str
+    protocol: str
+
+
+class AuditTicketJSON(TypedDict):
+    audit_id: str
+    bundle_sha256: str
+    workspace_revision: int | None
+    read_only: bool
+
+
+class WitnessVerificationJSON(TypedDict):
+    status: str
+    tamper_detected: bool
+    discrepancies: int
+    findings: list[str]
+    summary: dict[str, Any]
+    predicates: dict[str, bool]
+
+
+class WitnessReplayJSON(TypedDict):
+    total: int
+    exact_matches: int
+    exact_match_rate: float
+    max_logprob_drift: float
+    max_logit_drift: float | None
+    max_metric_drift: float
+
+
+class AttestationJSON(TypedDict):
+    auditor_id: str
+    model: str
+    verdict: Literal["APPROVED","VETOED"]
+    findings: list[str]
+    bundle_sha256: str
+    timestamp_utc: str
+    algorithm: str
+    signature: str
+
+
+class ModelXRayJSON(TypedDict):
+    model_id: str
+    seed: int
+    checks: dict[str, Any]
+    loaded_model_fingerprint: str | None
+    model_source_fingerprint: str | None
+    result_id: str

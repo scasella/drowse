@@ -10,6 +10,7 @@ import {
   apiSessions,
   apiTemplates,
   apiVerify,
+  apiWitness,
   apiTree,
   connectWs,
   getOperationReceipt,
@@ -235,6 +236,7 @@ export class HttpRuntimeClient implements RuntimeClient {
   readonly manifolds = manifolds;
   readonly templates = apiTemplates;
   readonly verify = apiVerify;
+  readonly witness = apiWitness;
   readonly tree = apiTree;
   readonly instruments = instruments;
   readonly events: RuntimeEventChannel = new HttpRuntimeEventChannel();

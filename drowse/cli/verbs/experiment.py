@@ -12,6 +12,7 @@ from typing import Any
 from drowse.cli.context import (
     CliError, check_steering, effective_config, emit_json, existing_template, open_session, progress,
 )
+from drowse.cli.verbs.witness import XRAY
 from drowse.cli.spec import (
     CONFIG, INJECTION, JSON, MODEL, MODEL_LOAD, PROBES, STEER, TOP_K_ALTS, Verb,
     OneOf, arg, positive_int,
@@ -221,6 +222,7 @@ GROUP = Verb(
     "experiment", "Run and replay experiment trees",
     description="Repeatable research runs.",
     verbs=(
+        XRAY,
         Verb(
             "envelope", "Scan coherence limits for one steering selector", run=run_envelope,
             args=(

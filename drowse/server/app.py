@@ -23,6 +23,7 @@ from drowse.server.template_routes import register_template_routes
 from drowse.server.unit_routes import register_unit_routes
 from drowse.server.tree_routes import register_tree_routes
 from drowse.server.verify_routes import register_verify_routes
+from drowse.server.witness_routes import register_witness_routes
 from drowse.server.ws_stream import register_ws_stream
 from drowse.session.session import DrowseSession
 from drowse.steering.terms import Steering
@@ -77,6 +78,7 @@ def create_app(
         register_instrument_routes,
         register_unit_routes,
         register_verify_routes,
+        register_witness_routes,
         register_ws_stream,
     ):
         register(app)

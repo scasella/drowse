@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from functools import partial
@@ -47,9 +47,9 @@ class EnvelopeThresholds:
             not all(map(math.isfinite, (self.kl_ceiling, self.repetition_ceiling, self.entropy_floor)))
             or self.kl_ceiling <= 0
             or not 0 < self.repetition_ceiling <= 1
-            or self.entropy_floor < 0
+            or self.entropy_floor <= 0
         ):
-            raise InvalidEnvelopeError("expected positive KL, repetition in (0, 1] and nonnegative entropy")
+            raise InvalidEnvelopeError("expected positive KL and entropy thresholds and repetition in (0, 1]")
 
     def zone(self, kl: float, repeat: float, entropy: float) -> Zone:
         if (
@@ -165,6 +165,7 @@ def _point(
     thresholds: EnvelopeThresholds,
     reads: dict[int, torch.Tensor],
     behavior: BehaviorManifold | None,
+    on_trial: Callable[[float, dict[str, float | None]], None] | None,
 ) -> EnvelopePoint:
     n = repeated = 0
     kl = entropy = nll = shift = distance = 0.0
@@ -174,15 +175,32 @@ def _point(
         repeated += _repeated(ids)
         logp = logits.log_softmax(-1)
         p = logp.exp()
-        kl += float((p * (logp - base.log_softmax(-1))).sum())
-        entropy -= float((p * logp).sum())
-        nll -= float(logp[torch.arange(len(ids)), ids].sum())
-        if change is not None:
-            shift += float(change.sum())
+        scores = {
+            "kl": float((p * (logp - base.log_softmax(-1))).sum()),
+            "entropy": -float((p * logp).sum()),
+            "nll": -float(logp[torch.arange(len(ids)), ids].sum()),
+        }
+        kl += scores["kl"]
+        entropy += scores["entropy"]
+        nll += scores["nll"]
+        if reads and change is not None:
+            scores["target_shift"] = float(change.sum())
+            shift += scores["target_shift"]
         if behavior is not None:
             if behavior[0].mean.numel() != p.shape[1]:
                 raise InvalidEnvelopeError("behavior manifold vocabulary does not match model logits")
-            distance += float(trajectory_naturalness(p, *behavior).sum()) if torch.isfinite(p).all() else math.nan
+            scores["naturalness_dist"] = (
+                float(trajectory_naturalness(p, *behavior).sum()) if torch.isfinite(p).all() else math.nan
+            )
+            distance += scores["naturalness_dist"]
+        if on_trial is not None:
+            observed = {k: v if math.isfinite(v) else None for k, v in scores.items()}
+            # An unavailable read is neutral. A nonfinite read forces collapse.
+            if None in observed.values():
+                observed["nonfinite"] = True
+            observed.setdefault("target_shift", None)
+            observed.setdefault("naturalness_dist", None)
+            on_trial(alpha, observed)
     rate = repeated / n
     zone = thresholds.zone(kl / n, rate, entropy / n)
     perplexity = math.exp(nll / n) if nll / n < 709 else math.inf
@@ -215,6 +233,7 @@ def evaluate_stability_envelope(
     sampling: SamplingConfig | None = None,
     thresholds: EnvelopeThresholds = EnvelopeThresholds(),
     behavior_manifold: BehaviorManifold | None = None,
+    on_trial: Callable[[float, dict[str, float | None]], None] | None = None,
 ) -> StabilityEnvelope:
     """Token-weighted raw KL, entropy, response perplexity and dual-coordinate shift.
 
@@ -242,7 +261,7 @@ def evaluate_stability_envelope(
             if norm > 0:
                 reads[layer] = target.metric.apply_inv(layer, write) / norm
         points = [
-            _point(host, target.steering(alpha), prompts, alpha, config, thresholds, reads, behavior_manifold)
+            _point(host, target.steering(alpha), prompts, alpha, config, thresholds, reads, behavior_manifold, on_trial)
             for alpha in sorted({0.0, *alphas})
         ]
     safe = caution = collapse = None

@@ -1110,6 +1110,14 @@ class DrowseSession:
         finally:
             self._gen_lock.release()
 
+    @contextmanager
+    def verification_scope(self) -> Iterator[None]:
+        """Reserve the model across an experiment, starting with a clean baseline."""
+        busy = "verification called while another model use is in flight"
+        with self._model_exclusive(busy, phase_msg=busy):
+            self._steering_composer.assert_unsteered()
+            yield
+
     def extract(
         self,
         concept: str,

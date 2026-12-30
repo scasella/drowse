@@ -1,5 +1,5 @@
 import type {
-  CorrelationData,
+  CorrelationData, CrossedS4JSON, MultiFoilJSON, NullArenaJSON, StabilityEnvelopeJSON,
   CreateDiscoverManifoldRequest,
   CreateManifoldFromTemplateRequest,
   CreateManifoldRequest,
@@ -724,7 +724,24 @@ export interface InstalledInstrumentPackActivationResult {
   reloadRequired: false;
 }
 
+/** Optional local-model experiments. Hosted and fake runtimes can omit this service. */
+export interface RuntimeVerifyService {
+  envelope(body: {
+    selector: string; prompts: string[]; alphas?: string | number[]; max_tokens?: number;
+    thresholds?: { kl_ceiling?: number; repetition_ceiling?: number; entropy_floor?: number };
+  }): Promise<StabilityEnvelopeJSON>;
+  nullTest(body: {
+    selector: string; alpha?: number; n_nulls?: number; seed?: number; layers?: number[] | string;
+    template?: string; value?: string; prompts?: string[]; positive?: string; negative?: string; probe?: string;
+  }): Promise<NullArenaJSON>;
+  counterbalanced(body: {
+    protocol: "crossed_s4" | "multi_foil"; items: Record<string, unknown>[]; steering?: string;
+    template?: string; clause_bias_threshold?: number; n_bootstrap?: number; seed?: number;
+  }): Promise<CrossedS4JSON | MultiFoilJSON>;
+}
+
 export interface RuntimeClient {
+  readonly verify?: RuntimeVerifyService;
   readonly mode: RuntimeMode;
   readonly sessions: RuntimeSessionsService;
   readonly profiles: RuntimeProfilesService;
@@ -738,6 +755,7 @@ export interface RuntimeClient {
 }
 
 export interface RuntimeServiceMap {
+  verify: RuntimeVerifyService;
   sessions: RuntimeSessionsService;
   profiles: RuntimeProfilesService;
   probes: RuntimeProbesService;
@@ -750,6 +768,7 @@ export interface RuntimeServiceMap {
 export type RuntimeServiceName = keyof RuntimeServiceMap;
 
 export const RUNTIME_SERVICE_METHODS = Object.freeze({
+  verify: Object.freeze({ envelope: true, nullTest: true, counterbalanced: true }),
   sessions: Object.freeze({
     operationStatus: true,
     list: true,

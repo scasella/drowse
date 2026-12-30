@@ -166,6 +166,17 @@ export interface CorrelationData {
   layers_shared: Record<string, number>;
 }
 
+export interface CrossedS4JSON {
+  protocol: "crossed_s4";
+  n_items: number;
+  recall: number;
+  s4: number;
+  s2_dir0: number;
+  s2_dir1: number;
+  foil_margin: number;
+  clause_bias_warning: boolean;
+}
+
 /**
  * Wire form of ``instruments.types.DepthSummary``.
  *
@@ -202,6 +213,17 @@ export interface DiffTokenSpanJSON {
 /** ``GET .../tree/edge-label`` — empty string when the recipes match. */
 export interface EdgeLabelResponse {
   label: string;
+}
+
+export interface EnvelopePointJSON {
+  alpha: number;
+  mean_kl: number | null;
+  repetition_rate: number;
+  mean_entropy: number | null;
+  perplexity: number | null;
+  target_shift: number | null;
+  naturalness_dist: number | null;
+  zone: "safe" | "caution" | "collapse";
 }
 
 export interface ExpertReadJSON {
@@ -714,6 +736,17 @@ export interface ModelArchitectureJSON {
   parameters: number;
 }
 
+export interface MultiFoilJSON {
+  protocol: "multi_foil";
+  n_items: number;
+  n_families: number;
+  recall: number;
+  delta_specific: number;
+  ungated_specificity: number;
+  ci95: number[];
+  p_value: number;
+}
+
 export interface NodeDiffJSON {
   a_id: string;
   b_id: string;
@@ -729,6 +762,20 @@ export interface NodeDiffJSON {
   text: DiffTextSpanJSON[];
   readings: DiffReadingDeltaJSON[];
   per_token: DiffTokenSpanJSON[];
+}
+
+export interface NullArenaJSON {
+  selector: string;
+  alpha: number;
+  seed: number;
+  target_delta: number;
+  null_deltas: number[];
+  null_mean: number;
+  null_p95: number;
+  null_max: number;
+  p_value: number;
+  percentile: number;
+  verdict: "VERIFIED_CAUSAL" | "BORDERLINE" | "INDISTINGUISHABLE_FROM_NULL";
 }
 
 /**
@@ -1165,6 +1212,14 @@ export interface SourcesResponse {
   band?: LensBandJSON;
   fit_documents?: number;
   token_mask?: TokenMaskJSON;
+}
+
+export interface StabilityEnvelopeJSON {
+  selector: string;
+  points: EnvelopePointJSON[];
+  safe_max_alpha: number | null;
+  caution_max_alpha: number | null;
+  collapse_alpha: number | null;
 }
 
 /**

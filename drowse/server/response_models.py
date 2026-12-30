@@ -1332,3 +1332,58 @@ class UnitCatalogJSON(TypedDict):
     credit: str | None
     reason: str | None
     binding: UnitCatalogBindingJSON | None
+
+
+class EnvelopePointJSON(TypedDict):
+    alpha: float
+    mean_kl: float | None
+    repetition_rate: float
+    mean_entropy: float | None
+    perplexity: float | None
+    target_shift: float | None
+    naturalness_dist: float | None
+    zone: Literal["safe", "caution", "collapse"]
+
+
+class StabilityEnvelopeJSON(TypedDict):
+    selector: str
+    points: list[EnvelopePointJSON]
+    safe_max_alpha: float | None
+    caution_max_alpha: float | None
+    collapse_alpha: float | None
+
+
+class NullArenaJSON(TypedDict):
+    selector: str
+    alpha: float
+    seed: int
+    target_delta: float
+    null_deltas: list[float]
+    null_mean: float
+    null_p95: float
+    null_max: float
+    p_value: float
+    percentile: float
+    verdict: Literal["VERIFIED_CAUSAL", "BORDERLINE", "INDISTINGUISHABLE_FROM_NULL"]
+
+
+class CrossedS4JSON(TypedDict):
+    protocol: Literal["crossed_s4"]
+    n_items: int
+    recall: float
+    s4: float
+    s2_dir0: float
+    s2_dir1: float
+    foil_margin: float
+    clause_bias_warning: bool
+
+
+class MultiFoilJSON(TypedDict):
+    protocol: Literal["multi_foil"]
+    n_items: int
+    n_families: int
+    recall: float
+    delta_specific: float
+    ungated_specificity: float
+    ci95: list[float]
+    p_value: float

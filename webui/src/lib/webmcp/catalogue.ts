@@ -101,6 +101,11 @@ export const RUNTIME_SERVICE_CATALOGUE = {
     drowseArchiveExport: exposed("drowse_export_manifold_pack"),
     drowseArchiveDelete: exposed("drowse_delete_manifold_pack"),
   },
+  verify: {
+    envelope: interaction("Local stability scans run from the steering editor."),
+    nullTest: interaction("Local null comparisons run from the probe inspector."),
+    counterbalanced: interaction("Local protocol runs use the template lab."),
+  },
   templates: {
     list: exposed("drowse_list_templates"), get: exposed("drowse_get_template", "drowse_update_template"), create: exposed("drowse_create_template", "drowse_update_template"),
     delete: exposed("drowse_delete_template"), score: exposed("drowse_score_template"),

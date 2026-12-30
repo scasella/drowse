@@ -35,6 +35,8 @@ def parse_alpha_list(text: str) -> list[float]:
             count = int(match.group(3))
         except ValueError:
             raise AlphaListError("linspace count must be a positive integer") from None
+        if count > 10_000:
+            raise AlphaListError("linspace produced too many values")
         if count < 1:
             raise AlphaListError("linspace count must be a positive integer")
         if not math.isfinite(start) or not math.isfinite(stop):

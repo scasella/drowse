@@ -3,7 +3,7 @@
     drowse serve <model> [...]
     drowse manifold {extract,generate,from-template,fit,bake,merge,transfer,compare,why} ...
     drowse pack {ls,show,install,search,push,rm,clear,refresh,export} ...
-    drowse experiment {fan,transcript,naturalness} ...
+    drowse experiment {fan,transcript,naturalness,envelope,null-test,counterbalanced} ...
     drowse config {show,validate} ...
     drowse template {create,ls,show,score,rm} ...
     drowse lens {fit,fetch,ls,show,use,top,decompose,rm} ...
@@ -51,7 +51,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    return build_parser().parse_args(sys.argv[1:] if argv is None else argv)
+    args = list(sys.argv[1:] if argv is None else argv)
+    # argparse mistakes a negative range or comma grid for a flag.
+    if args[:2] == ["experiment", "envelope"] and "--alphas" in args:
+        i = args.index("--alphas")
+        if i + 1 < len(args) and args[i + 1].startswith("-") and not args[i + 1].startswith("--"):
+            args[i:i + 2] = ["--alphas=" + args[i + 1]]
+    return build_parser().parse_args(args)
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -1,0 +1,124 @@
+"""Serialized native verification jobs. No default steering or loom mutations."""
+
+from typing import Any, Literal, cast
+
+from fastapi import FastAPI
+from pydantic import Field, FiniteFloat, field_validator
+
+from drowse.base.integrity import NAME_REGEX
+from drowse.cli.alpha_grid import parse_alpha_list
+from drowse.server.response_models import CrossedS4JSON, MultiFoilJSON, NullArenaJSON, StabilityEnvelopeJSON
+from drowse.server.runtime import NativeRequest, run_in_thread, session_lock
+from drowse.store.templates import resolve_template
+from drowse.verify import EnvelopeThresholds, evaluate_stability_envelope, run_null_arena
+from drowse.verify.counterbalanced import evaluate_items, parse_items
+from drowse.verify.nulls import make_scorer
+
+
+class Limits(NativeRequest):
+    kl_ceiling: FiniteFloat = EnvelopeThresholds.kl_ceiling
+    repetition_ceiling: FiniteFloat = EnvelopeThresholds.repetition_ceiling
+    entropy_floor: FiniteFloat = EnvelopeThresholds.entropy_floor
+
+
+class EnvelopeRequest(NativeRequest):
+    selector: str
+    prompts: list[str] = Field(min_length=1)
+    alphas: str | list[FiniteFloat] = "0:1:0.1"
+    max_tokens: int = Field(32, ge=1)
+    thresholds: Limits = Field(default_factory=Limits)
+
+
+class TemplateRequest(NativeRequest):
+    template: str | None = None
+
+    @field_validator("template")
+    @classmethod
+    def template_selector(cls, value: str | None) -> str | None:
+        if value is not None:
+            parts = value.split("/")
+            if len(parts) > 2 or not all(NAME_REGEX.fullmatch(part) for part in parts):
+                raise ValueError("expected a template NAME or NS/NAME")
+        return value
+
+
+class NullRequest(TemplateRequest):
+    selector: str
+    value: str | None = None
+    prompts: list[str] | None = None
+    positive: str | None = None
+    negative: str | None = None
+    probe: str | None = None
+    n_nulls: int = Field(99, ge=1)
+    alpha: FiniteFloat = 0.5
+    seed: int = 0
+    layers: list[int] | str | None = None
+
+
+class CounterbalancedRequest(TemplateRequest):
+    protocol: Literal["crossed_s4", "multi_foil"] = "crossed_s4"
+    items: list[dict[str, Any]] = Field(min_length=1)
+    steering: str | None = None
+    clause_bias_threshold: float = Field(0.25, ge=0, le=1)
+    n_bootstrap: int = Field(1000, ge=1)
+    seed: int = 0
+
+
+def register_verify_routes(app: FastAPI) -> None:
+    session = app.state.session
+
+    @app.post("/drowse/v1/verify/envelope")
+    async def envelope(req: EnvelopeRequest) -> StabilityEnvelopeJSON:
+        grid = parse_alpha_list(req.alphas) if isinstance(req.alphas, str) else req.alphas
+        async with session_lock(app):
+            result = await run_in_thread(
+                evaluate_stability_envelope,
+                session,
+                req.selector,
+                req.prompts,
+                grid,
+                max_new_tokens=req.max_tokens,
+                thresholds=EnvelopeThresholds(**req.thresholds.model_dump()),
+            )
+        return cast(StabilityEnvelopeJSON, result.to_dict())
+
+    @app.post("/drowse/v1/verify/null-test")
+    async def null_test(req: NullRequest) -> NullArenaJSON:
+        async with session_lock(app):
+            scorer = await run_in_thread(
+                make_scorer,
+                req.template,
+                req.prompts,
+                value=req.value,
+                positive=req.positive,
+                negative=req.negative,
+                probe=req.probe,
+            )
+            result = await run_in_thread(
+                run_null_arena,
+                session,
+                req.selector,
+                scorer=scorer,
+                n_nulls=req.n_nulls,
+                alpha=req.alpha,
+                seed=req.seed,
+                layers=req.layers,
+            )
+        return cast(NullArenaJSON, result.to_dict())
+
+    @app.post("/drowse/v1/verify/counterbalanced")
+    async def counterbalanced(req: CounterbalancedRequest) -> CrossedS4JSON | MultiFoilJSON:
+        items = parse_items(req.protocol, req.items)
+        async with session_lock(app):
+            template = await run_in_thread(resolve_template, req.template) if req.template is not None else None
+            result = await run_in_thread(
+                evaluate_items,
+                session,
+                items,
+                steering=req.steering,
+                template=template,
+                clause_bias_threshold=req.clause_bias_threshold,
+                n_bootstrap=req.n_bootstrap,
+                seed=req.seed,
+            )
+        return cast(CrossedS4JSON | MultiFoilJSON, result.to_dict())

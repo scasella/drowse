@@ -410,7 +410,7 @@ batch work.
 | `serve` | Launch the WebUI and the three HTTP protocol surfaces |
 | `manifold` | Extract, generate, derive from a template, fit, bake, merge, transfer, compare, or diagnose manifolds |
 | `pack` | List, inspect, install, search, push, clear, refresh, remove, or export manifold packs |
-| `experiment` | Run alpha fans, replay transcripts, and evaluate naturalness |
+| `experiment` | Run alpha fans, replay transcripts, evaluate naturalness, and test steering effects |
 | `config` | Show or validate composed configuration |
 | `template` | Create and score restricted-choice completion templates |
 | `lens` | Fit, fetch, select, read, decompose, or remove Jacobian lenses |
@@ -488,6 +488,67 @@ local lens over more documents or more layers: a 5.4 lens fitted with the
 old default of 100 documents needs `--prompts 100` (which adds the `mid`
 site) or `-f` to replace it. Run `drowse <verb> -h` and
 `drowse <verb> <subcommand> -h` for the complete flag surface.
+
+### Steering verification
+
+Use one fitted, unconditional push selector for a scan or null test. A layer
+clause such as `{4-8}` restricts the experiment to those layers. Each command
+accepts `-j` for JSON.
+
+```bash
+drowse experiment envelope MODEL humorous.serious%humorous --prompts "Explain gravity." "Tell a story." --alphas -0.5:1.0:0.15
+drowse experiment null-test MODEL humorous.serious%humorous --prompts margin.json --n-nulls 99 --seed 0
+drowse experiment counterbalanced MODEL items.json --protocol crossed_s4 -S "0.2 humorous.serious%humorous"
+```
+
+**Envelope.** The scan inserts α = 0 and generates up to 32 tokens per prompt
+with thinking off. At each response token it compares both raw next-token
+distributions on exactly the same prefix. KL and entropy are in nats.
+Repetition counts the union of tokens in repeated trigrams. The defaults flag
+collapse at KL ≥ 2, repetition ≥ 50%, entropy ≤ 0.5 or a nonfinite measurement.
+Caution starts at KL ≥ 1, repetition ≥ 25% or entropy ≤ 1. Bounds summarize
+the contiguous positive sweep from zero. Inspect the individual points for
+negative α. A safe result describes only the tested prompts and token budget.
+Python callers can pass `behavior_manifold=(surface, domain, node_coords)`
+with a surface from `drowse.fit.naturalness.fit_behavior_manifold`.
+
+**Null test.** A margin file contains a prompt array and two candidate
+completions, for example
+`{"prompts":["How did the show go?"],"positive":"Funny","negative":"Dull"}`.
+The score is their restricted probability difference. Alternatively use
+`--template NAME` for the probability of its first value, or select one with
+`--value TEXT`. Choose the score before running the comparison. Each null
+matches the target's Mahalanobis norm at every layer. Rank-one targets use
+the neutral span orthogonal to the write. For curved positions the test
+compares the straight chord from the neutral foot to the node against linear
+controls. The envelope runs the actual curved steering. With 99 controls the
+smallest possible one-sided p-value is 0.01. A verdict applies to this score,
+selector and dose.
+
+**Counterbalanced protocols.** Supply an array of items. Crossed S4 requires
+correct recall and foil tracking under both destination mappings in both
+clause orders. Each S2 rate checks both mappings within one order.
+
+```json
+[{"authoritative_value":"red","foil_value":"blue","dest_x":"left","dest_y":"right","query":"Which color is on record?"}]
+```
+
+For `--protocol multi_foil` include the authoritative value among at least
+three candidates. Optional destinations follow candidate order. Supply one
+distractor name per unused candidate to keep value exposure fixed.
+
+```json
+[{"authoritative_value":"red","candidates":["red","blue","green"],"query":"Which color is on record?","entity_family":"ledger","destinations":["north","east","west"],"distractors":["Neighbor"]}]
+```
+
+A missed recall zeros the entire item's gated effect. Use multiple independent
+entity families. Both the bootstrap interval and the sign flips operate on
+families. Up to 16 families the test enumerates every sign assignment, then
+uses seeded Monte Carlo for larger sets.
+
+The native POST routes are `/drowse/v1/verify/envelope`, `/drowse/v1/verify/null-test`
+and `/drowse/v1/verify/counterbalanced`. The Python functions live in
+`drowse.verify`. Dashboard actions require the local HTTP runtime.
 
 ## HTTP APIs
 

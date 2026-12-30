@@ -303,6 +303,12 @@ export const apiManifolds = {
   },
 };
 
+export const apiVerify: import("./runtime/contracts").RuntimeVerifyService = {
+  envelope: body => request("/drowse/v1/verify/envelope", jsonBody(body)),
+  nullTest: body => request("/drowse/v1/verify/null-test", jsonBody(body)),
+  counterbalanced: body => request("/drowse/v1/verify/counterbalanced", jsonBody(body)),
+};
+
 const TEMPLATES_BASE = "/drowse/v1/templates";
 
 export function getOperationReceipt(operationId: string): Promise<RuntimeOperationReceipt> {

@@ -976,13 +976,15 @@ doesn't implement Python's full string and continuation grammar. Tier 2
 takes precomputed whitened `subspace_coords_per_layer` entries keyed by
 `L{layer}.{axis}`, with zero-based axes. Its timing excludes the encoder.
 Both rules predict the teacher score. Ridge-regularized matching pursuit
-selects the features and penalty using only the training split. With both
-labels present on the holdout, Tier 1 must retain the requested fraction of
-the teacher's AUROC above chance, `(scanner_auc - 0.5) / (teacher_auc - 0.5)`,
-and have positive held-out R². A teacher at or below chance makes this
-ratio undefined and the scanner saturated. With one class or no labels,
-the threshold applies to held-out R². Without labels, AUROC measures
-agreement with the training-median split. Check the reported metrics
+selects the features and penalty using only the training split. Tier 1 must
+meet the fidelity threshold on three held-out measures of teacher agreement
+— R², Spearman correlation and AUROC for identifying teacher scores above
+the training median. If that split has one class, the agreement AUROC uses
+the holdout median for evaluation only. With both external labels present
+on the holdout, Tier 1 must also retain the requested fraction of the
+teacher's AUROC above chance, `(scanner_auc - 0.5) / (teacher_auc - 0.5)`.
+A teacher at or below chance makes this ratio undefined. Any undefined
+required metric marks Tier 1 as saturated. Check the reported metrics
 before using either rule on another corpus.
 
 ```python

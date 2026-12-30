@@ -31,6 +31,7 @@ class Rule:
     weights: dict[str, float]
     heldout_r2: float | None
     heldout_spearman: float | None
+    heldout_teacher_auroc: float | None
     heldout_auroc: float | None
     microseconds_per_doc: float
     speedup_vs_teacher: float
@@ -117,32 +118,37 @@ def _teacher(
         layers = [i for i in fitted if n / 4 <= i + 0.5 <= 3 * n / 4]
         if not layers:
             layers = [min(fitted, key=lambda i: abs(i + 0.5 - n / 2))]
+        clear_cache = getattr(getattr(host.model, "_orig_mod", host.model), "clear_cache", None)
         start = time.perf_counter_ns()
         for text in texts:
-            tokens = host.tokenizer.encode(text)
-            if not tokens:
-                raise CompileError("A document encoded to no tokens")
-            ids = torch.tensor([tokens], device=host.device)
-            hidden = capture_pooled(
-                host.model,
-                host.layers,
-                ids,
-                layer_indices=layers,
-                pool_index=last_content_index(tokens, host.tokenizer),
-                segments=[ReplaySegment(0, len(tokens), False, 0)],
-                steering=None,
-            )
-            reading = monitor.score_single_token(hidden)[selector]
-            if not reading.coords or not reading.subspace_coords_per_layer:
-                raise CompileError("Teacher returned no geometry coordinates")
-            scores.append(reading.coords[0])
-            coords.append(
-                {
-                    f"L{i}.{j}": v
-                    for i, values in reading.subspace_coords_per_layer.items()
-                    for j, v in enumerate(values)
-                }
-            )
+            try:
+                tokens = host.tokenizer.encode(text)
+                if not tokens:
+                    raise CompileError("A document encoded to no tokens")
+                ids = torch.tensor([tokens], device=host.device)
+                hidden = capture_pooled(
+                    host.model,
+                    host.layers,
+                    ids,
+                    layer_indices=layers,
+                    pool_index=last_content_index(tokens, host.tokenizer),
+                    segments=[ReplaySegment(0, len(tokens), False, 0)],
+                    steering=None,
+                )
+                reading = monitor.score_single_token(hidden)[selector]
+                if not reading.coords or not reading.subspace_coords_per_layer:
+                    raise CompileError("Teacher returned no geometry coordinates")
+                scores.append(reading.coords[0])
+                coords.append(
+                    {
+                        f"L{i}.{j}": v
+                        for i, values in reading.subspace_coords_per_layer.items()
+                        for j, v in enumerate(values)
+                    }
+                )
+            finally:
+                if callable(clear_cache):
+                    clear_cache()
         micros = (time.perf_counter_ns() - start) / 1000 / len(texts)
     return scores, coords, layers, micros
 
@@ -200,7 +206,7 @@ def _ranks(x: np.ndarray) -> np.ndarray:
 
 def _auc(scores: np.ndarray, labels: np.ndarray) -> float | None:
     n = int(labels.sum())
-    if not 0 < n < len(scores):
+    if not 0 < n < len(scores) or not np.all(np.isfinite(scores)):
         return None
     return float((_ranks(scores)[labels].sum() - n * (n + 1) / 2) / (n * (len(scores) - n)))
 
@@ -240,43 +246,69 @@ def compile_probe_out(
         raise CompileError("Non-finite teacher readings")
     y = np.asarray(scores, dtype=float)
     actual = y[test]
-    binary = np.asarray(labels, dtype=bool)[test] if labels is not None else actual > median(y[train])
+    teacher_split = actual > median(y[train])
+    binary = np.asarray(labels, dtype=bool)[test] if labels is not None else teacher_split
     teacher_auc = _auc(actual, binary)
+    varying = bool(np.ptp(actual) > 0)
 
     def distill(surface: bool) -> Rule:
         def row(i: int) -> dict[str, float]:
             return features(texts[i], domain) if surface else coords[i]
 
         bias, weights = _fit([row(i) for i in train], y[train], max_weights)
+        if not math.isfinite(bias) or not all(map(math.isfinite, weights.values())):
+            raise CompileError("Non-finite fitted rule")
         start = time.perf_counter_ns()
         predictions = [linear(row(i), bias, weights) for i in test]
         elapsed = max(1, time.perf_counter_ns() - start) / 1000 / len(test)
         pred = np.asarray(predictions)
-        denom = np.sum((actual - actual.mean()) ** 2)
-        r2 = float(1 - np.sum((actual - pred) ** 2) / denom) if denom else None
-        rho = float(np.corrcoef(_ranks(actual), _ranks(pred))[0, 1]) if np.ptp(actual) and np.ptp(pred) else None
-        return Rule(bias, weights, r2, rho, _auc(pred, binary), elapsed, teacher_us / elapsed)
+        finite_pred = bool(np.all(np.isfinite(pred)))
+        auc = _auc(pred, binary)
+        agreement_auc = _auc(pred, teacher_split) if labels is not None else auc
+        if agreement_auc is None and varying and finite_pred:
+            # Evaluation only. A small holdout may lie entirely on one side
+            # of the training median. Leave the label AUROC unchanged.
+            med = float(np.median(actual))
+            agreement_auc = _auc(pred, actual > med)
+            if agreement_auc is None:  # Ties put the median at the maximum.
+                agreement_auc = _auc(pred, actual >= med)
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            denom = np.sum((actual - actual.mean()) ** 2) if varying and finite_pred else 0
+            r2 = float(1 - np.sum((actual - pred) ** 2) / denom) if denom else None
+            rho = (
+                float(np.corrcoef(_ranks(actual), _ranks(pred))[0, 1])
+                if varying and finite_pred and np.ptp(pred) else None
+            )
+        return Rule(
+            bias=bias,
+            weights=weights,
+            heldout_r2=r2 if r2 is not None and math.isfinite(r2) else None,
+            heldout_spearman=rho if rho is not None and math.isfinite(rho) else None,
+            heldout_teacher_auroc=agreement_auc,
+            heldout_auroc=auc,
+            microseconds_per_doc=elapsed,
+            speedup_vs_teacher=teacher_us / elapsed,
+        )
 
     tier1, tier2 = distill(True), distill(False)
-    r2 = tier1.heldout_r2
+    r2, rho, t_auc = tier1.heldout_r2, tier1.heldout_spearman, tier1.heldout_teacher_auroc
+    teacher_agreement = min(r2, rho, t_auc) if r2 is not None and rho is not None and t_auc is not None else None
+    metric, fidelity = "Teacher agreement", teacher_agreement
+    boundary = f"heldout_r2={r2}, heldout_spearman={rho}, heldout_teacher_auroc={t_auc}. "
     if labels is not None and teacher_auc is not None:
-        metric = "Excess AUROC retention"
+        metric = "Min(excess AUROC retention, teacher agreement)"
         auc = tier1.heldout_auroc
-        fidelity = (auc - 0.5) / (teacher_auc - 0.5) if teacher_auc > 0.5 and auc is not None else None
-        saturated = fidelity is None or fidelity < fidelity_threshold or r2 is None or r2 <= 0
-        boundary = f"auroc_fidelity={fidelity}, heldout_r2={r2}. "
-        if fidelity is None:
-            boundary += f"Teacher AUROC ({teacher_auc}) must exceed chance (0.5)."
-        elif saturated:
-            boundary += f"Tier 1 requires excess AUROC retention ≥ {fidelity_threshold} and positive held-out R²."
-    else:
-        metric, fidelity = "R²", r2
-        saturated = fidelity is None or fidelity < fidelity_threshold
-        boundary = "Constant held-out teacher scores leave fidelity undefined." if fidelity is None else (
-            f"heldout_r2={r2} fell below {fidelity_threshold}." if saturated else ""
+        auroc_fidelity = (auc - 0.5) / (teacher_auc - 0.5) if teacher_auc > 0.5 and auc is not None else None
+        fidelity = (
+            min(auroc_fidelity, teacher_agreement)
+            if auroc_fidelity is not None and teacher_agreement is not None else None
         )
+        boundary = f"auroc_fidelity={auroc_fidelity}, " + boundary
+        if teacher_auc <= 0.5:
+            boundary += f"Teacher AUROC ({teacher_auc}) must exceed chance (0.5). "
+    saturated = fidelity is None or fidelity < fidelity_threshold
     if saturated:
-        boundary += " Keep the encoder and inspect Tier 2."
+        boundary += f"Each required metric must reach {fidelity_threshold}. Keep the encoder and inspect Tier 2."
     else:
         boundary += "Threshold met on this holdout only. Validate on new sources before deployment."
     return CompileReport(

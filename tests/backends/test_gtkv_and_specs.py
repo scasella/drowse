@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import numpy as np
@@ -20,9 +20,11 @@ from starlette.requests import ClientDisconnect
 from drowse.backends import BackendError, BackendUnavailableError, MLXBackend, ModelBackend, mlx
 from drowse.backends.gtkv import GTKVPolicy, PackedKV, pack_kv_gt4, unpack_kv_gt4
 from drowse.backends.gtvq4d_spec import BROWSER_BUDGET_BYTES, validate_manifest
+from drowse.backends.mlx.session import MLXSessionModel
 from drowse.backends.mlx_backend import MLXCache, MLXLoRA, _compressed_cache, _rope_check
 from drowse.backends.modal_proxy import ModalProxy
 from drowse.errors import MemorySurgeryError
+from drowse.loom.replay import ReplaySegment, _forward, capture_pooled
 from drowse.memory.lineage import CacheLineageKey, token_ids, verify_cold_replay_parity
 from drowse.session.session import DrowseSession
 from tests.steering.test_program_conformance import _plan
@@ -222,6 +224,156 @@ def mlx_decoder(monkeypatch: pytest.MonkeyPatch, tiny_session: Any) -> _Decoder:
     cache = SimpleNamespace(KVCache=_Cache, make_prompt_cache=lambda model: [_Cache(), _Cache()])
     monkeypatch.setattr(mlx, "dependencies", lambda: (mx, lm, cache, list))
     return decoder
+
+
+def test_replay_requests_one_logit_row() -> None:
+    class Model(torch.nn.Module):
+        def forward(self, input_ids: torch.Tensor, *, use_cache: bool, logits_to_keep: int) -> None:
+            assert logits_to_keep == 1 and not use_cache
+
+    _forward(Model(), torch.tensor([[1, 2]]))
+
+
+@pytest.mark.parametrize("policy", [None, GTKVPolicy()])
+def test_mlx_skip_logits(mlx_decoder: _Decoder, tmp_path: Any, policy: GTKVPolicy | None) -> None:
+    backend = MLXBackend(str(tmp_path), kv_policy=policy)
+    evaluate = backend.mx.eval = Mock()
+    cache = backend.new_cache()
+    x = np.ones((1, 1, 2, 32), dtype=np.float32)
+    layer = cache.layers[0]
+    layer.update_and_fetch(x, -x)
+    buffers = [layer.keys, layer.values]
+    if policy:
+        buffers = [array for packed in buffers for array in (packed.codes, packed.scales)]
+    else:
+        cache.layers[1] = SimpleNamespace(state=(None, x))
+        buffers.append(x)
+    for eval_cache in (True, False):
+        step = backend.forward_step(
+            [[1, 2]], kv_cache=cache, capture_layers=(0,), logits_to_keep=0, eval_cache=eval_cache
+        )
+        assert step.logits is None
+        expected = [step.residuals[0], *(buffers if eval_cache else [])]
+        evaluate.assert_called_once()
+        assert list(map(id, evaluate.call_args.args)) == list(map(id, expected))
+        evaluate.reset_mock()
+    assert backend.forward_step([[1]], logits_to_keep=0, eval_cache=False).logits is None
+    evaluate.assert_not_called()
+    step = backend.forward_step([[1, 2]], logits_to_keep=1, capture_layers=(1,))
+    assert step.logits.shape == (1, 1, 256) and step.logits[0, 0, 2] == 1
+    evaluate.assert_called_once_with(step.logits, step.residuals[1])
+    assert backend.forward_step([[1, 2]], logits_to_keep=3).logits.shape == (1, 2, 256)
+
+
+def test_mlx_empty_and_hybrid_cache_eval(mlx_decoder: _Decoder, tmp_path: Any) -> None:
+    class EmptyQuantizedKVCache(_Cache):
+        @property
+        def state(self) -> Any:
+            raise TypeError("empty quantized cache")
+
+    class CacheList:
+        def __init__(self, *caches: Any):
+            self.caches = caches
+
+        @property
+        def state(self) -> Any:
+            return [cache.state for cache in self.caches]
+
+    backend = MLXBackend(str(tmp_path))
+    evaluate = backend.mx.eval = Mock()
+    cache = backend.new_cache()
+    x, y = np.ones(2), np.zeros(2)
+    cache.layers = [EmptyQuantizedKVCache(), CacheList(_Cache(), SimpleNamespace(state=[x, None, y]))]
+    backend.forward_step([[1]], kv_cache=cache, logits_to_keep=0)
+    evaluate.assert_called_once_with(x, y)
+
+
+@pytest.mark.parametrize("invalid", [-1, True, False, 1.5, "1"])
+def test_mlx_invalid_logit_count(mlx_decoder: _Decoder, tmp_path: Any, invalid: Any) -> None:
+    backend = MLXBackend(str(tmp_path))
+    with pytest.raises(BackendError, match="logits_to_keep"):
+        backend.forward_step([[1]], logits_to_keep=invalid)
+    model = MLXSessionModel(backend)
+    with pytest.raises(BackendError, match="logits_to_keep must be a non-negative integer"):
+        model(torch.tensor([[1]]), logits_to_keep=invalid)
+
+
+def test_mlx_clear_cache(mlx_decoder: _Decoder, tmp_path: Any) -> None:
+    backend = MLXBackend(str(tmp_path))
+    model = MLXSessionModel(backend)
+    model.clear_cache()
+    old, new = Mock(), Mock()
+    backend.mx.metal = SimpleNamespace(clear_cache=old)
+    model.clear_cache()
+    backend.mx.clear_cache = new
+    model.clear_cache()
+    old.assert_called_once_with()
+    new.assert_called_once_with()
+
+
+def test_mlx_chunked_logit_tail(mlx_decoder: _Decoder, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = MLXBackend(str(tmp_path))
+    model = MLXSessionModel(backend)
+    forward = Mock(wraps=backend.forward_step)
+    monkeypatch.setattr(backend, "forward_step", forward)
+    ids = torch.arange(1100).unsqueeze(0)
+    full = model(ids).logits
+    assert full.shape == (1, 1100, 256)
+    assert [c.kwargs["logits_to_keep"] for c in forward.call_args_list] == [None, None, None]
+    for keep, chunks in [(1, [0, 0, 1]), (76, [0, 0, 76]), (99, [0, 23, 76]), (1500, [512, 512, 76])]:
+        forward.reset_mock()
+        result = model(ids, logits_to_keep=keep)
+        assert [c.kwargs["logits_to_keep"] for c in forward.call_args_list] == chunks
+        assert torch.equal(result.logits, full[:, -keep:])
+        assert result.past_key_values.length == 1100
+
+
+def test_mlx_pooled_replay(mlx_decoder: _Decoder, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = MLXBackend(str(tmp_path))
+    model = MLXSessionModel(backend)
+    layers: Any = model.model.layers
+    model.overlays = (MLXLoRA(0, "proj", np.eye(8), np.eye(8), 0.5, positions=(525,)),)
+    ids = torch.arange(1200).unsqueeze(0)
+    segments = [ReplaySegment(7, 1150, False, 0)]
+
+    def replay(pool: int, steering: Any = None) -> dict[int, torch.Tensor]:
+        return capture_pooled(
+            model, layers, ids, layer_indices=[0, 1], pool_index=pool, segments=segments, steering=steering
+        )
+
+    # A steering manager forces the normal hook path, including the last chunk.
+    expected = replay(532, model.steering)
+    assert expected[0].max() == 1.5
+    forward = Mock(wraps=backend.forward_step)
+    monkeypatch.setattr(backend, "forward_step", forward)
+    evaluate = backend.mx.eval = Mock()
+    actual = replay(532)
+    assert actual.keys() == expected.keys()
+    for i, row in actual.items():
+        assert torch.equal(row, expected[i]) and row.dtype == torch.float32 and row.device.type == "cpu"
+    first, last = forward.call_args_list
+    assert first.kwargs["capture_layers"] == () and first.kwargs["eval_cache"] is True
+    assert last.kwargs["capture_layers"] == (0, 1) and last.kwargs["eval_cache"] is False
+    assert last.kwargs["kv_cache"].length == 1024
+    for call in (first, last):
+        assert call.kwargs["logits_to_keep"] == 0 and call.kwargs["adapters"] is model.overlays
+    assert [a.shape for call in evaluate.call_args_list for a in call.args] == [(1, 512, 8)] * 2 + [(8,)] * 2
+    for pool in (6, 1150):
+        assert replay(pool) == {}
+    with pytest.raises(ValueError, match="at least one layer"):
+        capture_pooled(model, layers, ids, layer_indices=[], pool_index=532, segments=segments, steering=None)
+    for bad_ids, pool, wanted in [(ids[0], 0, [0]), (ids[:, :0], 0, [0]), (ids, 1200, [0]), (ids, 0, [])]:
+        with pytest.raises(BackendError):
+            model.capture_pooled(bad_ids, pool_index=pool, layer_indices=wanted)
+
+    model.steering.install(_plan("loop"), layers, torch.device("cpu"), torch.float32)
+    assert model.capture_pooled(ids, layer_indices=[0], pool_index=532) is None
+    forward.reset_mock()
+    steered = replay(532)
+    assert [c.kwargs["logits_to_keep"] for c in forward.call_args_list] == [0, 0, 1]
+    assert not torch.equal(steered[0], actual[0])
+    for i, row in replay(532, model.steering).items():
+        assert torch.equal(steered[i], row)
 
 
 @pytest.mark.parametrize("policy", [None, GTKVPolicy()])

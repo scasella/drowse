@@ -1461,6 +1461,7 @@ class CompiledRule(TypedDict):
     weights: dict[str, float]
     heldout_r2: float | None
     heldout_spearman: float | None
+    heldout_teacher_auroc: float | None
     heldout_auroc: float | None
     microseconds_per_doc: float
     speedup_vs_teacher: float

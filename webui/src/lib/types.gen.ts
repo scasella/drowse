@@ -309,6 +309,7 @@ export interface CompiledRule {
   weights: Record<string, number>;
   heldout_r2: number | null;
   heldout_spearman: number | null;
+  heldout_teacher_auroc: number | null;
   heldout_auroc: number | null;
   microseconds_per_doc: number;
   speedup_vs_teacher: number;

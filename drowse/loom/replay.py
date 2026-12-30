@@ -125,9 +125,11 @@ class _ReplayStop(BaseException):
 
 
 def _forward(model: nn.Module, ids: torch.Tensor) -> None:
+    keep = logits_keep_kwarg(model)
+    kwargs = {keep: 1} if keep is not None else {}
     try:
         with torch.inference_mode():
-            model(input_ids=ids, use_cache=False)
+            model(input_ids=ids, use_cache=False, **kwargs)
     except _ReplayStop:
         pass
 
@@ -340,8 +342,22 @@ def capture_pooled(
     capture_layers = [int(idx) for idx in layer_indices]
     if not capture_layers:
         raise ValueError("layer_indices must select at least one layer")
-    terminal = max(capture_layers)
     pool = int(pool_index)
+    raw_model = getattr(model, "_orig_mod", model)
+    if steering is None and len(segments) == 1 and not segments[0].prefill:
+        segment = segments[0]
+        capture = getattr(raw_model, "capture_pooled", None)
+        if callable(capture) and segment.start <= pool < segment.stop:
+            with torch.inference_mode():
+                pooled = capture(
+                    ids[:, segment.start:segment.stop],
+                    layer_indices=capture_layers,
+                    pool_index=pool - segment.start,
+                )
+            if isinstance(pooled, dict):
+                return pooled
+
+    terminal = max(capture_layers)
     window = ReplayWindow()
     captured: dict[int, torch.Tensor] = {}
 
@@ -357,7 +373,7 @@ def capture_pooled(
 
     handles = [layers[idx].register_forward_hook(hook_for(idx)) for idx in capture_layers]
     try:
-        drive_segments(getattr(model, "_orig_mod", model), ids, segments, steering, window)
+        drive_segments(raw_model, ids, segments, steering, window)
     finally:
         for handle in handles:
             handle.remove()

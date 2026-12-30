@@ -5,10 +5,13 @@ import random
 import subprocess
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from drowse.compile_out import compile_probe_out, emit
+from drowse.compile_out.distill import _teacher
 from tests.support.sessions import register_vectors
 
 
@@ -70,14 +73,21 @@ console.log(JSON.stringify(JSON.parse(fs.readFileSync(0)).map(score)));
     assert json.loads(js) == pytest.approx(expected, abs=1e-12, rel=0)
 
 
-def test_real_teacher(tiny_session: Any):
+def test_real_teacher(tiny_session: Any, monkeypatch: pytest.MonkeyPatch):
     register_vectors(tiny_session, "truth")
+    clear_cache = Mock()
+    monkeypatch.setattr(tiny_session.model, "clear_cache", clear_cache, raising=False)
     texts = [f"Perhaps it is {i}" for i in range(16)]
     report = compile_probe_out(tiny_session, "truth", texts)
     assert report.teacher_microseconds_per_doc > 0
     assert report.tier2.weights
+    assert clear_cache.call_count == len(texts)
     assert not tiny_session.monitor.probe_names
     assert tiny_session.tree.active_node_id == tiny_session.tree.root_id
+    monkeypatch.setattr("drowse.compile_out.distill.capture_pooled", Mock(side_effect=RuntimeError("capture failed")))
+    with pytest.raises(RuntimeError, match="capture failed"):
+        _teacher(tiny_session, "truth", texts)
+    assert clear_cache.call_count == len(texts) + 1
 
 
 def test_heldout_never_selects_or_scales(monkeypatch: Any):
@@ -151,16 +161,17 @@ def test_constant_teacher_and_bias_only_budget(monkeypatch: Any):
     assert constant.fidelity is None and constant.tier1_saturated
     for tier in (constant.tier1, constant.tier2):
         assert tier.bias == 2 and not tier.weights
-        assert tier.heldout_r2 is tier.heldout_spearman is tier.heldout_auroc is None
+        assert tier.heldout_r2 is tier.heldout_spearman is tier.heldout_auroc is tier.heldout_teacher_auroc is None
     json.dumps(constant.to_dict(), allow_nan=False)
 
     scores[:] = [float(i) for i in range(len(texts))]
     report = compile_probe_out(host, "truth", texts, labels=[1] * len(texts), max_weights=1)
-    assert report.teacher_auroc is None and report.fidelity_metric == "R²"
-    assert report.fidelity is not None
+    assert report.teacher_auroc is None and report.fidelity_metric == "Teacher agreement"
+    assert report.fidelity is None and report.tier1_saturated
     mean = sum(s for i, s in enumerate(scores) if i not in report.heldout_indices) / report.train_count
     for tier in (report.tier1, report.tier2):
         assert tier.heldout_auroc is None and tier.heldout_spearman is None
+        assert tier.heldout_teacher_auroc == 0.5
         assert not tier.weights and tier.bias == pytest.approx(mean)
     json.dumps(report.to_dict(), allow_nan=False)
 
@@ -187,20 +198,144 @@ def test_labeled_saturation(monkeypatch: Any, positive_ranks: set[int], predicte
     monkeypatch.setattr("drowse.compile_out.distill._teacher", lambda *_: (scores, coords, [1], 10.0))
     host: Any = SimpleNamespace(model_id="test")
     report = compile_probe_out(host, "truth", texts, labels=labels, holdout_frac=0.5, fidelity_threshold=0.8)
-    assert report.tier1_saturated and report.fidelity == expected
+    assert report.tier1_saturated
     assert f"auroc_fidelity={expected}" in report.boundary
     assert f"heldout_r2={report.tier1.heldout_r2}" in report.boundary
     assert report.tier1.heldout_r2 is not None
     if expected == 0:
+        assert report.fidelity == 0
         assert report.tier1.heldout_auroc == 0.5 and report.teacher_auroc == pytest.approx(14 / 24)
         assert report.tier1.heldout_r2 > 0
     elif expected == 1:
-        assert report.tier1.heldout_r2 < 0
+        assert report.fidelity == report.tier1.heldout_r2 < 0
+    else:
+        assert report.fidelity is None
+
+
+def test_length_proxy_beats_external_labels_but_misses_teacher(monkeypatch: pytest.MonkeyPatch):
+    lengths = np.arange(400) % 40 + 1
+    # Only the number of lines varies. Keep character and identifier counts fixed.
+    texts = [("x = 1" + "\n0" * (n - 1)).ljust(90) for n in lengths]
+    scores = lengths + np.random.default_rng(0).normal(scale=25, size=len(texts))
+    coords = [{"L1.0": s} for s in scores]
+    monkeypatch.setattr("drowse.compile_out.distill._teacher", lambda *_: (scores, coords, [1], 10.0))
+    host: Any = SimpleNamespace(model_id="test")
+    report = compile_probe_out(host, "truth", texts, domain="code", labels=(lengths > 20).tolist(), max_weights=2)
+    rule = report.tier1
+    assert set(rule.weights) == {"lines"}
+    assert rule.heldout_auroc is not None and rule.heldout_auroc >= 0.95
+    assert report.teacher_auroc is not None and 0.60 <= report.teacher_auroc <= 0.75
+    retention = (rule.heldout_auroc - 0.5) / (report.teacher_auroc - 0.5)
+    assert retention > 1 and f"auroc_fidelity={retention}" in report.boundary
+    assert rule.heldout_r2 is not None and 0.05 < rule.heldout_r2 < 0.30
+    assert rule.heldout_spearman is not None and rule.heldout_teacher_auroc is not None
+    assert report.tier1_saturated and report.fidelity == rule.heldout_r2 < report.fidelity_threshold
+    for name in ("heldout_r2", "heldout_spearman", "heldout_teacher_auroc"):
+        assert f"{name}={getattr(rule, name)}" in report.boundary
+    json.dumps(report.to_dict(), allow_nan=False)
+
+
+@pytest.mark.parametrize("labeled", [False, True])
+def test_outlier_masks_reversed_ranks(monkeypatch: pytest.MonkeyPatch, labeled: bool):
+    indices = list(range(20))
+    random.Random(0).shuffle(indices)
+    texts, scores = [""] * 20, [0.0] * 20
+    # The outlier dominates squared error and perfectly predicts the binary
+    # label, but the other nine held-out predictions are in reverse order.
+    for j, i in enumerate(indices):
+        rank = j % 10 + 1
+        scores[i] = float(1000 if rank == 10 else rank)
+        texts[i] = "word " * (10 - rank if j < 9 else int(scores[i]))
+    coords = [{"L1.0": s} for s in scores]
+    monkeypatch.setattr("drowse.compile_out.distill._teacher", lambda *_: (scores, coords, [1], 10.0))
+    host: Any = SimpleNamespace(model_id="test")
+    labels = [int(s == 1000) for s in scores] if labeled else None
+    report = compile_probe_out(host, "truth", texts, labels=labels, holdout_frac=0.5)
+    rule = report.tier1
+    assert rule.heldout_r2 is not None and rule.heldout_r2 > 0.99
+    assert rule.heldout_spearman is not None and rule.heldout_spearman < 0
+    assert rule.heldout_teacher_auroc is not None and rule.heldout_teacher_auroc < 0.5
+    if labeled:
+        assert rule.heldout_auroc == report.teacher_auroc == 1
+    assert report.tier1_saturated and report.fidelity == rule.heldout_spearman
+
+
+def test_training_median_auroc_can_be_the_limiting_metric(monkeypatch: pytest.MonkeyPatch):
+    indices = list(range(20))
+    random.Random(0).shuffle(indices)
+    texts, scores = [""] * 20, [0.0] * 20
+    # Swapping 8 and 9 crosses the training median (8.5), but neither the
+    # held-out median (5.5) nor the external label boundary.
+    for i, score in zip(indices, [*range(1, 11), *range(4, 14)], strict=True):
+        scores[i] = float(score)
+        texts[i] = "word " * score
+    a, b = indices[7:9]
+    texts[a], texts[b] = texts[b], texts[a]
+    coords = [{"L1.0": s} for s in scores]
+    monkeypatch.setattr("drowse.compile_out.distill._teacher", lambda *_: (scores, coords, [1], 10.0))
+    host: Any = SimpleNamespace(model_id="test")
+    report = compile_probe_out(
+        host, "truth", texts, labels=[int(s >= 10) for s in scores],
+        holdout_frac=0.5, max_weights=2, fidelity_threshold=0.95,
+    )
+    rule = report.tier1
+    assert rule.heldout_auroc == report.teacher_auroc == 1
+    assert rule.heldout_r2 is not None and rule.heldout_r2 > 0.95
+    assert rule.heldout_spearman is not None and rule.heldout_spearman > 0.95
+    assert report.tier1_saturated and report.fidelity == rule.heldout_teacher_auroc == 15 / 16
+
+
+def test_teacher_median_fallback_only_for_evaluation(monkeypatch: pytest.MonkeyPatch):
+    indices = list(range(12))
+    random.Random(0).shuffle(indices)
+    scores = [0.0] * 12
+    for j, i in enumerate(indices):
+        scores[i] = float(12 - j)
+    texts = ["word " * int(s) for s in scores]
+    coords = [{"L1.0": s} for s in scores]
+    monkeypatch.setattr("drowse.compile_out.distill._teacher", lambda *_: (scores, coords, [1], 10.0))
+    host: Any = SimpleNamespace(model_id="test")
+    report = compile_probe_out(host, "truth", texts)
+    assert report.teacher_auroc is None and not report.tier1_saturated
+    for rule in (report.tier1, report.tier2):
+        assert rule.heldout_auroc is None and rule.heldout_teacher_auroc == 1
+
+    # An overflowing sum of squares must not put NaN into the receipt.
+    scores[indices[0]] = 1e200
+    report = compile_probe_out(host, "truth", texts)
+    assert report.tier1.heldout_r2 is None and report.tier1_saturated
+    json.dumps(report.to_dict(), allow_nan=False)
+
+
+def test_teacher_median_tied_at_holdout_maximum(monkeypatch: pytest.MonkeyPatch):
+    scores = [0.0] * 6 + [1.0] * 14
+    texts = ["word?" if s else "word." for s in scores]
+    coords = [{"L1.0": s} for s in scores]
+    monkeypatch.setattr("drowse.compile_out.distill._teacher", lambda *_: (scores, coords, [1], 10.0))
+    host: Any = SimpleNamespace(model_id="test")
+    report = compile_probe_out(host, "truth", texts)
+    assert report.teacher_auroc is None and not report.tier1_saturated
+    for rule in (report.tier1, report.tier2):
+        assert rule.heldout_auroc is None
+        assert rule.heldout_teacher_auroc == 1.0
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_predictions_invalidate_holdout_metrics(monkeypatch: pytest.MonkeyPatch, invalid: float):
+    scores = [1.0] * 10 + [2.0] * 10
+    texts = ["word " * int(s) for s in scores]
+    coords = [{"words": s} for s in scores]
+    monkeypatch.setattr("drowse.compile_out.distill._teacher", lambda *_: (scores, coords, [1], 10.0))
+    monkeypatch.setattr("drowse.compile_out.distill.linear", lambda row, *_: invalid if row["words"] == 2 else 1.0)
+    host: Any = SimpleNamespace(model_id="test")
+    report = compile_probe_out(host, "truth", texts, labels=[int(s == 2) for s in scores])
+    assert report.teacher_auroc == 1.0 and report.tier1_saturated
+    for rule in (report.tier1, report.tier2):
+        assert rule.heldout_r2 is rule.heldout_spearman is rule.heldout_auroc is rule.heldout_teacher_auroc is None
+    json.dumps(report.to_dict(), allow_nan=False)
 
 
 def test_noisy_collinear_fit_ignores_singletons(monkeypatch: Any):
-    import numpy as np
-
     rng = np.random.default_rng(17)
     indices = list(range(90))
     random.Random(0).shuffle(indices)

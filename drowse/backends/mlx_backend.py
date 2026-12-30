@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import partial
@@ -104,6 +104,30 @@ class MLXCache:
     def get_seq_length(self) -> int:
         return self.length
 
+    def arrays(self) -> Iterator[Any]:
+        """Live buffers to materialize between chunks when logits are skipped."""
+        def buffers(value: Any) -> Iterator[Any]:
+            if isinstance(value, PackedKV):
+                yield from buffers((value.codes, value.scales))
+            elif isinstance(value, (list, tuple)):
+                for part in value:
+                    yield from buffers(part)
+            elif value is not None and hasattr(value, "shape"):
+                yield value
+
+        def cache_buffers(cache: Any) -> Iterator[Any]:
+            if (subcaches := getattr(cache, "caches", None)) is not None:
+                for child in subcaches:
+                    yield from cache_buffers(child)
+            elif hasattr(cache, "keys") or hasattr(cache, "values"):
+                # KV state accessors can fail on empty or packed buffers.
+                yield from buffers((getattr(cache, "keys", None), getattr(cache, "values", None)))
+            else:
+                yield from buffers(getattr(cache, "state", None))
+
+        for layer in self.layers:
+            yield from cache_buffers(layer)
+
 
 class MLXBackend:
     backend_name = "mlx"
@@ -186,6 +210,13 @@ class MLXBackend:
     def clear_program(self) -> None:
         self.executor = None
 
+    def clear_cache(self) -> None:
+        clear = getattr(self.mx, "clear_cache", None)
+        if not callable(clear):
+            clear = getattr(getattr(self.mx, "metal", None), "clear_cache", None)
+        if callable(clear):
+            clear()
+
     def new_cache(self) -> MLXCache:
         caches = self.cache_module.make_prompt_cache(self.model)
         if self.kv_policy:
@@ -246,7 +277,12 @@ class MLXBackend:
         frame: Sequence[int] | None = None,
         capture_layers: Sequence[int] = (),
         adapters: Sequence[MLXLoRA] = (),
+        logits_to_keep: int | None = None,
+        eval_cache: bool = True,
     ) -> StepOutput:
+        """None keeps all logit rows, zero skips evaluation of the vocabulary head."""
+        if logits_to_keep is not None and (type(logits_to_keep) is not int or logits_to_keep < 0):
+            raise BackendError("logits_to_keep must be a nonnegative integer or None")
         mx = self.mx
         ids = mx.array(input_ids, dtype=mx.int32)
         if ids.ndim != 2 or not 1 <= ids.shape[1] <= 512:
@@ -283,6 +319,16 @@ class MLXBackend:
                 stack.callback(self.layers.__setitem__, i, self.layers[i])
                 self.layers[i] = _Wrapper(self.layers[i], post)
             logits = self.model(ids, cache=cache.layers)
-            mx.eval(logits, *captured.values())
+            if logits_to_keep == 0:
+                logits = None
+                to_eval = list(captured.values())
+                if eval_cache:
+                    to_eval.extend(cache.arrays())
+                if to_eval:
+                    mx.eval(*to_eval)
+            else:
+                if logits_to_keep is not None:
+                    logits = logits[:, -logits_to_keep:, :]
+                mx.eval(logits, *captured.values())
         cache.length += ids.shape[1]
         return StepOutput(logits, cache, captured)

@@ -23,6 +23,8 @@ from drowse.steering.hooks import LAST_ROW, OFF, SteeringManager, SteeringPlan
 from ..errors import BackendError
 from ..mlx_backend import MLXBackend, MLXCache, MLXLoRA
 
+_CHUNK_TOKENS = 512
+
 
 class MLXSteering(SteeringManager):
     def __init__(self, backend: MLXBackend):
@@ -125,6 +127,48 @@ class MLXSessionModel(nn.Module):
     def num_parameters(self) -> int:
         return self.backend.parameter_count
 
+    def clear_cache(self) -> None:
+        self.backend.clear_cache()
+
+    def capture_pooled(
+        self, input_ids: torch.Tensor, *, layer_indices: Sequence[int], pool_index: int
+    ) -> dict[int, torch.Tensor] | None:
+        """Stream a single unsteered replay, copying only the requested rows to CPU."""
+        if self.backend.executor is not None:
+            return None
+        if input_ids.ndim != 2 or input_ids.shape[0] != 1 or not input_ids.shape[1]:
+            raise BackendError("Expected a single nonempty prompt")
+        length = input_ids.shape[1]
+        if not 0 <= pool_index < length:
+            raise BackendError("Pool index outside prompt")
+        if not layer_indices:
+            raise BackendError("layer_indices must select at least one layer")
+        wanted = tuple(dict.fromkeys(layer_indices))
+        mx = self.backend.mx
+        cache = None
+        pooled: dict[int, torch.Tensor] = {}
+        for start in range(0, pool_index + 1, _CHUNK_TOKENS):
+            # Preserve forward's chunk shapes even if the pool is mid-chunk.
+            stop = min(start + _CHUNK_TOKENS, length)
+            need_capture = pool_index < stop
+            result = self.backend.forward_step(
+                input_ids[:, start:stop].contiguous().numpy(),
+                kv_cache=cache,
+                capture_layers=wanted if need_capture else (),
+                adapters=self.overlays,
+                logits_to_keep=0,
+                eval_cache=not need_capture,
+            )
+            cache = result.kv_cache
+            if need_capture:
+                rows = {i: result.residuals[i][0, pool_index - start, :].astype(mx.float32) for i in wanted}
+                mx.eval(*rows.values())
+                pooled = {i: torch.from_numpy(np.array(row, copy=True)) for i, row in rows.items()}
+                del result, cache
+                break
+            del result
+        return pooled
+
     # Pooled fitting stops via a hook. Avoid a full batch of vocabulary rows.
     capture_batch_max = 1
     capture_kwargs = {"logits_to_keep": 1}
@@ -139,6 +183,8 @@ class MLXSessionModel(nn.Module):
         attention_mask: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> Any:
+        if type(logits_to_keep) is not int or logits_to_keep < 0:
+            raise BackendError("logits_to_keep must be a non-negative integer")
         if attention_mask is not None and torch.any(attention_mask[:, 1:] > attention_mask[:, :-1]):
             raise BackendError("MLX capture supports unpadded or right-padded inputs only")
         layers: Any = self.model.layers
@@ -152,7 +198,7 @@ class MLXSessionModel(nn.Module):
         batch, length = input_ids.shape
         if not batch or not length:
             raise BackendError("Expected a nonempty prompt")
-        chunk = max(1, 512 // batch)
+        chunk = max(1, _CHUNK_TOKENS // batch)
         start_logits = max(length - logits_to_keep, 0) if logits_to_keep else 0
         parts: dict[int, list[torch.Tensor]] = {i: [] for i in wanted}
         logits: list[torch.Tensor] = []
@@ -171,12 +217,14 @@ class MLXSessionModel(nn.Module):
                 frame=frame,
                 capture_layers=wanted,
                 adapters=self.overlays,
+                # HF zero means all rows. Backend zero skips the head entirely.
+                logits_to_keep=max(0, stop - max(start_logits, start)) if logits_to_keep else None,
             )
             cache = result.kv_cache
             for i in wanted:
                 parts[i].append(host(result.residuals[i]))
             if stop > start_logits:
-                logits.append(host(result.logits[:, max(start_logits - start, 0) :, :]))
+                logits.append(host(result.logits))
             del result
 
         def join(tensors: list[torch.Tensor]) -> torch.Tensor:

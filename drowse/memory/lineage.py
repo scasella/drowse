@@ -9,6 +9,7 @@ from typing import Any
 import torch
 from typing_extensions import TypedDict
 
+from drowse.backends.gtkv import kv_policy_digest as default_kv_digest
 from drowse.errors import MemorySurgeryError
 
 TokenInput = str | list[int] | torch.Tensor
@@ -35,13 +36,15 @@ class CacheLineageKey:
     dtype: str
     static: bool
     sidecar_digest: str = ""
+    kv_policy_digest: str = default_kv_digest()
 
     @classmethod
     def build(cls, *, loaded_model_fingerprint: str, adapters: Any = (), program: bytes = b"",
               kv_policy: str = "default", quantization: str = "none", grammar: str = "",
-              dtype: str = "torch.float32", static: bool = False, sidecar: str = "") -> CacheLineageKey:
+              dtype: str = "torch.float32", static: bool = False, sidecar: str = "",
+              kv_policy_digest: str = default_kv_digest()) -> CacheLineageKey:
         return cls(loaded_model_fingerprint, _digest(adapters), _sha(program), kv_policy,
-                   quantization, _sha(grammar.encode()), dtype, static, sidecar)
+                   quantization, _sha(grammar.encode()), dtype, static, sidecar, kv_policy_digest)
 
     def digest(self) -> str:
         return _digest(asdict(self))

@@ -155,6 +155,9 @@ class AdapterManager:
         except KeyError:
             raise AdapterNotFoundError(f"Adapter {name!r} is not loaded") from None
 
+    def bind(self, adapter: Adapter) -> dict[Site, torch.nn.Module]:
+        return bind_targets(self.model, adapter)
+
     def load(
         self,
         path: str | Path,
@@ -175,7 +178,7 @@ class AdapterManager:
             if adapter.name in self._loaded:
                 raise AdapterError(f"Adapter {adapter.name!r} already loaded")
             mount = Mount(
-                adapter, bind_targets(self.model, adapter), scale, enabled, layers, sites, positions
+                adapter, self.bind(adapter), scale, enabled, layers, sites, positions
             ).checked()
             self._commit({**self._loaded, adapter.name: mount})
             return mount.info()

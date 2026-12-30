@@ -1,0 +1,331 @@
+import asyncio
+import hashlib
+import os
+import subprocess
+import sys
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import numpy as np
+import pytest
+import torch
+from fastapi.testclient import TestClient
+from starlette.requests import ClientDisconnect
+
+from drowse.backends import BackendError, BackendUnavailableError, MLXBackend, ModelBackend, mlx
+from drowse.backends.gtkv import GTKVPolicy, pack_kv_gt4, unpack_kv_gt4
+from drowse.backends.gtvq4d_spec import BROWSER_BUDGET_BYTES, validate_manifest
+from drowse.backends.mlx_backend import MLXLoRA, _compressed_cache, _rope_check
+from drowse.backends.modal_proxy import ModalProxy
+from drowse.memory.lineage import CacheLineageKey
+from drowse.session.session import DrowseSession
+from tests.steering.test_program_conformance import _plan
+
+
+@pytest.mark.parametrize("group", [32, 64])
+@pytest.mark.parametrize("dtype", [np.float32, np.float16])
+def test_gt_kv(group: int, dtype: Any) -> None:
+    rng = np.random.default_rng(43)
+    policy = GTKVPolicy(group)
+    shape = (2, 4, 32, 128)
+    # Temporally and spatially smooth K/V, with Gaussian perturbations.
+    smooth = np.sin(np.arange(np.prod(shape)).reshape(shape) / 512) + rng.normal(0, 0.01, shape)
+    correlated = rng.normal(size=(*shape[:-1], 1)) + rng.normal(0, 0.005, shape)
+    # Track independent white noise separately. Its error exceeds 6% for
+    # this scalar grid even though smooth and correlated keys pass.
+    for x, bound in ((smooth, 0.06), (correlated, 0.02), (rng.normal(size=shape), 0.09), (np.zeros(shape), 0.06)):
+        x = x.astype(dtype)
+        packed = pack_kv_gt4(x, policy)
+        assert x.size * 2 / packed.nbytes >= 3.5
+        assert packed.scales.dtype == np.float16
+        y = unpack_kv_gt4(packed)
+        assert y.dtype == dtype and x.shape == y.shape
+        error = np.linalg.norm(y.astype(float) - x) / max(1.0, np.linalg.norm(x.astype(float)))
+        assert error < bound
+        torch_packed = pack_kv_gt4(torch.from_numpy(x), policy)
+        assert torch_packed.nbytes == packed.nbytes
+        np.testing.assert_array_equal(unpack_kv_gt4(torch_packed).numpy(), y)
+    keys = [
+        CacheLineageKey.build(loaded_model_fingerprint="m", kv_policy_digest=GTKVPolicy(g).kv_policy_digest)
+        for g in (32, 64)
+    ]
+    keys.append(CacheLineageKey.build(loaded_model_fingerprint="m"))
+    assert len({key.digest() for key in keys}) == 3
+
+
+def test_empty_kv_sequence() -> None:
+    data = np.empty((1, 2, 0, 32), dtype=np.float32)
+    for x in (data, torch.from_numpy(data)):
+        packed = pack_kv_gt4(x)
+        assert packed.nbytes == 0
+        restored = unpack_kv_gt4(packed)
+        assert restored.shape == x.shape and restored.dtype == x.dtype
+
+
+def test_manifest() -> None:
+    blob = bytes(128)
+    shard = dict(entries=16, dim=4, bytes=len(blob), path="code.bin", sha256=hashlib.sha256(blob).hexdigest())
+    manifest: dict[str, Any] = dict(
+        weight_format="gt-vq4d-v1",
+        codebooks=[shard],
+        active_ram_bytes=BROWSER_BUDGET_BYTES,
+        calibration=dict(method="H_GT + LEACE", loop_passes=2, loop_scales=[1.0, 0.5], leace_rank=4),
+    )
+    valid = validate_manifest(manifest, {"code.bin": blob})
+    assert valid.codebooks[0].entries == 16
+    for changes in [
+        dict(unknown=True),
+        dict(codebooks=[dict(shard, unknown=True)]),
+        dict(calibration=dict(manifest["calibration"], unknown=True)),
+        dict(calibration=dict(manifest["calibration"], loop_scales=[1.0, float("nan")])),
+        dict(calibration=dict(manifest["calibration"], loop_scales=[1.0, float("inf")])),
+        dict(codebooks=[dict(shard, dim=3)]),
+        dict(active_ram_bytes=BROWSER_BUDGET_BYTES + 1),
+        dict(codebooks=[dict(shard, sha256="f" * 64)]),
+    ]:
+        with pytest.raises(BackendError) as error:
+            validate_manifest(dict(manifest, **changes), {"code.bin": blob})
+        assert error.value.user_message()[0] == 422
+
+
+def test_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, drowse.backends; assert not {'mlx','mlx.core','mlx_lm'} & sys.modules.keys()",
+        ],
+        check=True,
+    )
+    monkeypatch.setitem(sys.modules, "mlx.core", None)
+    with pytest.raises(BackendUnavailableError, match=r"drowse.ai\[mlx\]") as error:
+        MLXBackend("unused")
+    assert error.value.user_message()[0] == 503
+
+
+def test_torch_backend(tiny_session: Any) -> None:
+    backend = tiny_session.backend
+    assert isinstance(backend, ModelBackend)
+    assert backend.model_info().n_layers == tiny_session.model_info["num_layers"]
+    step = backend.forward_step([[1, 2]], capture_layers=(0,))
+    assert step.residuals[0].shape[1] == 2
+    snap = backend.prefix_cache_snapshot(step.kv_cache)
+    backend.forward_step([[1]], kv_cache=step.kv_cache)
+    assert backend.prefix_cache_restore(step.kv_cache, snap).get_seq_length() == 2
+
+
+class _Cache:
+    def __init__(self):
+        self.keys = self.values = None
+        self.offset = 0
+
+
+def test_device_cache() -> None:
+    cache = _compressed_cache(np, _Cache, GTKVPolicy())
+    x = np.ones((1, 2, 3, 32), dtype=np.float16)
+    cache.update_and_fetch(x, x)
+    k, v = cache.update_and_fetch(x, x)
+    assert cache.offset == 6
+    assert k.shape == v.shape == (1, 2, 6, 32)
+    assert cache.keys.nbytes * 3.5 <= k.nbytes
+
+
+class _Projection:
+    weight = np.eye(8)
+
+    def __call__(self, x: Any) -> Any:
+        return x
+
+
+class _Block:
+    def __init__(self):
+        self.proj = _Projection()
+
+    @property
+    def readonly(self) -> _Projection:
+        return self.proj
+
+    def __call__(self, x: Any) -> Any:
+        return self.proj(x)
+
+
+class _Decoder:
+    def __init__(self):
+        self.layers = [_Block(), _Block()]
+
+    def __call__(self, ids: Any, cache: Any) -> Any:
+        h = np.eye(8, dtype=np.float32)[ids % 8]
+        for layer in self.layers:
+            h = layer(h)
+        return np.pad(h, ((0, 0), (0, 0), (0, 248)))
+
+    def parameters(self) -> Any:
+        return []
+
+
+def test_mlx_on_cpu(monkeypatch: pytest.MonkeyPatch, tiny_session: Any, tmp_path: Any) -> None:
+    def rope(x: Any, d: int, *, offset: Any, **kwargs: Any) -> Any:
+        return x + np.array(offset).reshape(-1, 1, 1, 1)
+
+    mx = SimpleNamespace(
+        **{
+            **vars(np),
+            "__version__": "0.32.1",
+            "eval": lambda *args: None,
+            "fast": SimpleNamespace(rope=rope),
+            "allclose": lambda a, b, **kw: np.bool_(np.allclose(a, b, **kw)),
+        }
+    )
+    assert _rope_check(mx, True) and _rope_check(mx, False)
+    decoder = _Decoder()
+    config = dict(model_type="qwen3", hidden_size=8, vocab_size=256, num_hidden_layers=2, quantization={"bits": 4})
+    lm = SimpleNamespace(
+        load=lambda *args, **kwargs: (decoder, SimpleNamespace(_tokenizer=tiny_session.tokenizer), config)
+    )
+    cache = SimpleNamespace(make_prompt_cache=lambda model: [_Cache(), _Cache()])
+    monkeypatch.setattr(mlx, "dependencies", lambda: (mx, lm, cache, list))
+    backend = MLXBackend(str(tmp_path))
+    assert isinstance(backend, ModelBackend)
+    overlay = MLXLoRA(0, "proj", np.eye(8), np.eye(8), 0.5)
+    for layer, target in [
+        (-1, "proj"), (2, "proj"), (0, ""), (0, "missing.proj"), (0, "missing"), (0, "proj.weight"), (0, "readonly")
+    ]:
+        with pytest.raises(BackendError):
+            backend.forward_step([[1]], adapters=[MLXLoRA(layer, target, overlay.a, overlay.b, 1.0)])
+    step = backend.forward_step([[1]], capture_layers=(0,), adapters=[overlay])
+    assert step.residuals[0][0, 0, 1] == 1.5
+    assert backend.forward_step([[1]]).logits[0, 0, 1] == 1
+    program = _plan("loop").program
+    backend.install_program(program)
+    actual = backend.forward_step([[1]], capture_layers=(0,)).residuals[0]
+    expected, _ = program.reference_residual(0, np.eye(8)[1:2], program.frame(), [None] * len(program.state_lens))
+    np.testing.assert_allclose(actual[0], expected, atol=1e-4)
+    backend.clear_program()
+    snapshot = backend.prefix_cache_snapshot(step.kv_cache)
+    backend.kv_policy = GTKVPolicy()
+    with pytest.raises(BackendError, match="policy mismatch"):
+        backend.prefix_cache_restore(None, snapshot)
+    assert all(type(block) is _Block for block in decoder.layers)
+    with DrowseSession.from_pretrained(str(tmp_path), backend="mlx", probes=[], max_tokens=2) as s:
+        result = s.generate("hello", stateless=True)
+        assert result is not None
+        assert s.backend.backend_name == "mlx"
+        from tests.support.sessions import register_vectors
+
+        from safetensors.torch import save_file
+
+        path = tmp_path / "adapters.safetensors"
+        save_file({"model.layers.0.proj.lora_a": torch.eye(8), "model.layers.0.proj.lora_b": torch.eye(8)}, str(path))
+        (tmp_path / "adapter_config.json").write_text('{"lora_parameters":{"scale":1.5}}')
+        s.adapters.load(path, name="overlay")
+        assert s.model(input_ids=torch.tensor([[1]])).logits[0, 0, 1] == 2.5
+        s.adapters.unload("overlay")
+        assert s.model(input_ids=torch.tensor([[1]])).logits[0, 0, 1] == 1.0
+        assert s.model(input_ids=torch.ones((1, 513), dtype=torch.long), logits_to_keep=1).past_key_values.length == 513
+        register_vectors(s, "mlxtest")
+        with s.steering("0.5 mlxtest"):
+            assert s.generate("hello", stateless=True) is not None
+
+
+@pytest.mark.mlx
+@pytest.mark.gpu
+def test_live_mlx() -> None:
+    if not (model := os.getenv("DROWSE_TEST_MLX_MODEL")):
+        pytest.skip("Set DROWSE_TEST_MLX_MODEL for the live decoder smoke test")
+    backend = MLXBackend(model)
+    assert backend.health()["rope_canary_ok"]
+    assert backend.forward_step([[1]]).logits.shape[-1] == backend.info.vocab_size
+
+
+def test_modal_proxy(caplog: pytest.LogCaptureFixture) -> None:
+    for origin in ("http://remote", "https://a@b", "https://example.org/path", "https://example.org?token=x"):
+        with pytest.raises(BackendError):
+            ModalProxy(origin, "key")
+
+    def respond(req: httpx.Request) -> httpx.Response:
+        assert req.headers["authorization"] == "Bearer test-remote-key"
+        assert req.url.host == "proxy.modal.run"
+        return httpx.Response(200, json={"backend": "torch"})
+
+    proxy = ModalProxy("https://proxy.modal.run", "test-remote-key")
+    with TestClient(
+        proxy.create_app(web=False, transport=httpx.MockTransport(respond)),
+        base_url="http://localhost",
+        raise_server_exceptions=False,
+    ) as c:
+        path = "/drowse/v1/session/health"
+        denied = c.get(path, headers={"Authorization": "Bearer drowse_audit_v1_fake"})
+        assert denied.status_code == 403
+        assert denied.json()["detail"] == "Unknown or expired audit ticket"
+        assert c.get(path, headers={"Origin": "https://wrong.test"}).status_code == 403
+        assert c.get(path).json()["backend"] == "torch"
+    assert "test-remote-key" not in caplog.text + repr(proxy)
+
+
+@pytest.mark.parametrize("abort_at", ["http.response.start", "http.response.body"])
+def test_modal_proxy_aborted_stream(abort_at: str) -> None:
+    closed: list[str] = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"chunk"
+
+        async def aclose(self) -> None:
+            closed.append("body")
+
+    class Transport(httpx.MockTransport):
+        async def aclose(self) -> None:
+            closed.append("client")
+
+    async def scenario() -> None:
+        transport = Transport(lambda req: httpx.Response(200, stream=Body()))
+        app = ModalProxy("https://proxy.modal.run", "key").create_app(web=False, transport=transport)
+        scope: Any = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "method": "GET", "scheme": "http", "path": "/drowse/v1/session/health",
+            "query_string": b"", "headers": [(b"host", b"localhost")],
+        }
+        incoming: asyncio.Queue[Any] = asyncio.Queue()
+        incoming.put_nowait({"type": "http.request", "body": b""})
+
+        async def send(message: Any) -> None:
+            if message["type"] == abort_at:
+                raise OSError("disconnected")
+
+        with pytest.raises(ClientDisconnect):
+            await app(scope, incoming.get, send)
+        assert closed == ["body", "client"]
+
+    asyncio.run(scenario())
+
+
+def test_modal_proxy_socket_disconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+    from websockets.asyncio.client import connect
+
+    upstream = AsyncMock()
+    upstream.__aiter__.return_value = ["frame"]
+    monkeypatch.setattr(connect, "__aenter__", AsyncMock(return_value=upstream))
+    monkeypatch.setattr(connect, "__aexit__", AsyncMock(return_value=False))
+    app = ModalProxy("https://proxy.modal.run", "key").create_app(web=False)
+
+    async def scenario() -> None:
+        incoming: asyncio.Queue[Any] = asyncio.Queue()
+        incoming.put_nowait({"type": "websocket.connect"})
+        scope: Any = {
+            "type": "websocket", "scheme": "ws", "path": "/drowse/v1/sessions/default/stream",
+            "query_string": b"", "headers": [(b"host", b"localhost")],
+        }
+        sent = []
+
+        async def send(message: Any) -> None:
+            sent.append(message["type"])
+            if message["type"] == "websocket.send":
+                raise OSError("disconnected")
+
+        await asyncio.wait_for(app(scope, incoming.get, send), timeout=2)
+        assert sent == ["websocket.accept", "websocket.send"]
+
+    asyncio.run(scenario())

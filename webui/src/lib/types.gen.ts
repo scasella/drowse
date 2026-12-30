@@ -177,6 +177,17 @@ export interface AuditTicketJSON {
   read_only: boolean;
 }
 
+export interface BackendHealth {
+  backend: string;
+  device: string;
+  active_ram_bytes: number | null;
+  peak_ram_bytes: number | null;
+  swap_delta_mb: number | null;
+  kv_policy: string;
+  rope_canary_ok: boolean | null;
+  rope_guard?: boolean;
+}
+
 export interface BackfillReport {
   node_ids: string[];
   tokens_updated: number;
@@ -371,6 +382,18 @@ export interface DivergenceReport {
   flagged_tokens: number;
 }
 
+export interface DomainEntry {
+  label: string;
+  score: number;
+  unit: string;
+  index: number;
+  ontology_id?: string | null;
+}
+
+export interface DomainResult {
+  entries: DomainEntry[];
+}
+
 export interface DoubtSpan {
   start: number;
   end: number;
@@ -458,6 +481,11 @@ export interface GeometryProbeInfo {
   feature_space: string;
   is_affine: boolean;
   node_coords: number[][] | null;
+}
+
+export interface GridResult {
+  selectors: string[];
+  ranks: PassRank[];
 }
 
 /** What the head's projections pick up at ``L − 1``'s output. */
@@ -1034,6 +1062,13 @@ export interface PairwiseCompareResponse {
   model: string | null;
 }
 
+export interface PassRank {
+  loop_pass: number;
+  effective_rank: number;
+  causal_rank: number;
+  new_directions: number;
+}
+
 export interface PlatonicTransferResponse {
   source_model_id: string;
   target_model_id: string;
@@ -1578,6 +1613,14 @@ export interface SteeringValidationResponse {
   n_layers?: number;
   terms?: SteeringTermLayersJSON[];
   parts?: SteeringPartJSON[];
+}
+
+export interface SubstrateInfo {
+  n_layers: number;
+  passes: number;
+  hidden_dim: number;
+  dictionaries: string[];
+  model_vocab: boolean;
 }
 
 export interface TemplateContextJSON {

@@ -130,7 +130,14 @@ function jsonBody(body: unknown): RequestInit {
 
 // =========================================================== sessions ==
 
+export const apiSubstrates: import("./runtime/contracts").RuntimeSubstrateService = {
+  info: () => request("/drowse/v1/substrates/info"),
+  domainReadout: body => request("/drowse/v1/substrates/domain-readout", jsonBody(body)),
+  loopedGrid: body => request("/drowse/v1/substrates/looped-grid", jsonBody(body)),
+};
+
 export const apiSessions = {
+  health: () => request<import("./types").BackendHealth>("/drowse/v1/session/health"),
   requestStatus(requestId: string, id: string = SESSION): Promise<import("./runtime/requestJournal").RuntimeRequestStatus> {
     return request(`${SESSION_BASE(id)}/requests/${encodeURIComponent(requestId)}`);
   },

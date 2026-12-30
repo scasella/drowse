@@ -273,6 +273,14 @@ def run(args: argparse.Namespace) -> None:
     api_key = args.api_key or os.environ.get("DROWSE_API_KEY")
     if not is_loopback_host(args.host) and not api_key:
         raise CliError("non-loopback binding requires --api-key or DROWSE_API_KEY")
+    if getattr(args, "remote", None):
+        from drowse.backends.modal_proxy import ModalProxy
+        if not is_loopback_host(args.host) or args.model or args.cors:
+            raise CliError("A dashboard proxy needs a loopback host, no local model and same-origin clients")
+        proxy = ModalProxy(args.remote, os.environ.get("DROWSE_REMOTE_API_KEY", ""))
+        uvicorn.run(proxy.create_app(api_key=api_key, web=not args.no_web), host=args.host, port=args.port,
+                    access_log=False)
+        return
     effective_config(args, yaml_vectors=True)
     if not args.model:
         raise CliError(
@@ -335,6 +343,10 @@ GROUP = Verb(
                   help="HuggingFace model ID or local path (optional when a "
                        "-c YAML supplies `model:`)"),
         MODEL_LOAD,
+        arg("--remote", metavar="HTTPS_ORIGIN", help="Proxy a remote dashboard using DROWSE_REMOTE_API_KEY"),
+        arg("--backend", choices=("torch", "mlx"), default="torch", help="Decoder backend"),
+        arg("--kv-policy", choices=("default", "gt-kv-4bit"), default=None,
+            help="MLX full-attention KV storage (default: checkpoint precision)"),
         PROBES,
         arg("-H", "--host", default="127.0.0.1",
             help="Bind address (non-loopback requires an API key)"),

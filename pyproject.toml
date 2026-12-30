@@ -69,6 +69,8 @@ Issues = "https://github.com/stdlogits/drowse/issues"
 Releases = "https://github.com/stdlogits/drowse/releases"
 
 [project.optional-dependencies]
+mlx = ["mlx>=0.30", "mlx-lm>=0.30"]
+remote = ["httpx>=0.27", "websockets>=14"]
 flash = ["flash-attn>=2.5"]
 cuda = ["bitsandbytes>=0.43", "kernels>=0.12"]
 dev = ["build>=1.2", "pytest>=8.0", "pytest-cov>=5.0", "pytest-xdist>=3.6", "httpx>=0.27", "ruff>=0.6.9", "pyright>=1.1.400"]
@@ -95,6 +97,7 @@ testpaths = ["tests"]
 addopts = ["--strict-markers"]
 xfail_strict = true
 markers = [
+    "mlx: live Apple Silicon MLX tests (also marked gpu)",
     "gpu: requires a CUDA or MPS backend (deselect with `-m \"not gpu\"`)",
     "perf: wall-clock throughput test; skipped under xdist, run with `pytest -m perf -p no:xdist`",
     "melatonin: live parity on melatonin-py (Metal/WebGPU); skipped without melatonin_native, deselect with `-m \"not melatonin\"`",

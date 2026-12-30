@@ -30,6 +30,13 @@ assert.deepEqual(modelFileProblems("mlc-q4f32_1", [
   ...tokenizerSide,
 ]), []);
 
+assert.deepEqual(modelFileProblems("gt-vq4d-v1", [
+  { path: "config.json", role: "configuration" },
+  { path: "gt-vq4d-v1.json", role: "weight_manifest" },
+  { path: "codebook-1.bin", role: "weight" },
+  ...tokenizerSide,
+]), []);
+
 // tokenizer_config.json is required for every format: melatonin merges its added tokens.
 for (const format of Object.keys(MODEL_FILE_LAYOUT)) {
   const rule = MODEL_FILE_LAYOUT[format].find((r) => r.role === "tokenizer_config");
@@ -69,4 +76,4 @@ assert.deepEqual(modelFileProblems("safetensors-f16", [
   ...tokenizerSide,
 ]), ["model.safetensors.index.json comes with sharded weights"]);
 
-console.log("model files: both weight formats, the required tokenizer config and the f16 index rule passed");
+console.log("model files: all weight formats, the required tokenizer config and the f16 index rule passed");

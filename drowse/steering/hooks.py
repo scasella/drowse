@@ -808,6 +808,14 @@ class SteeringManager:
     def sink_column(self) -> int | None:
         return self._state.sink_column
 
+    def set_frame(self, frame: Sequence[int] | None) -> None:
+        """Use a caller-evaluated control frame for a backend forward."""
+        rest = self.plan.rest_frame if self.plan is not None else (EVERY_ROW,)
+        if frame is not None and (len(frame) != len(rest) or any(v not in (OFF, EVERY_ROW, LAST_ROW) for v in frame)):
+            from drowse.errors import RequestError
+            raise RequestError("Invalid program control frame")
+        self._state.frame = rest if frame is None else tuple(frame)
+
     def begin_forward(
         self,
         *,

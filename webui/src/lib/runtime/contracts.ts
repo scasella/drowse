@@ -193,7 +193,7 @@ export type RuntimeEngine = "melatonin";
 export type HookWireFormat = "melatonin-hook-program-v1";
 /** How a variant's weights are stored: f16 safetensors, or MLC's published q4f32_1 shards, which
  *  melatonin reads as they are (drowse-core DESIGN.md §8, decision 7). */
-export type WeightFormat = "safetensors-f16" | "mlc-q4f32_1";
+export type WeightFormat = "safetensors-f16" | "mlc-q4f32_1" | "gt-vq4d-v1";
 
 /** The build a variant runs on. A melatonin or drowse-core release changes it, and with it
  *  `runtimeIdentitySha256`, but not the model identity, so packs, context bindings, fitted
@@ -453,6 +453,7 @@ export interface RuntimeOperationReceipt {
 }
 
 export interface RuntimeSessionsService {
+  health?(): Promise<import("../types").BackendHealth>;
   operationStatus?(operationId: string): Promise<RuntimeOperationReceipt>;
   list(): Promise<{ sessions: SessionInfo[] }>;
   get(id?: string): Promise<SessionInfo>;
@@ -810,7 +811,21 @@ export interface RuntimeMemoryService {
   export(): Promise<StateExport>;
 }
 
+export interface RuntimeSubstrateService {
+  info(): Promise<import("../types").SubstrateInfo>;
+  domainReadout(body: {
+    kind: "vocab" | "spectral" | "pathway";
+    h_transported: number[];
+    matrix?: number[][];
+    labels?: string[];
+    ontology_ids?: string[];
+    top_k?: number;
+  }): Promise<import("../types").DomainResult>;
+  loopedGrid(body: { n_layers?: number; passes: number; states?: number[][][] }): Promise<import("../types").GridResult>;
+}
+
 export interface RuntimeClient {
+  readonly substrates?: RuntimeSubstrateService;
   readonly memory?: RuntimeMemoryService;
   readonly platonic?: RuntimePlatonicService;
   readonly compiler?: RuntimeCompilerService;
@@ -830,6 +845,7 @@ export interface RuntimeClient {
 }
 
 export interface RuntimeServiceMap {
+  substrates: RuntimeSubstrateService;
   memory: RuntimeMemoryService;
   platonic: RuntimePlatonicService;
   compiler: RuntimeCompilerService;
@@ -848,6 +864,7 @@ export interface RuntimeServiceMap {
 export type RuntimeServiceName = keyof RuntimeServiceMap;
 
 export const RUNTIME_SERVICE_METHODS = Object.freeze({
+  substrates: Object.freeze({ info: true, domainReadout: true, loopedGrid: true }),
   memory: Object.freeze({ status: true, parity: true, transplant: true, attach: true, reset: true, export: true }),
   platonic: Object.freeze({ exportAnchors: true, transfer: true, exportCircuit: true, transferCircuit: true }),
   compiler: Object.freeze({ distill: true, backfill: true, divergence: true }),
@@ -855,6 +872,7 @@ export const RUNTIME_SERVICE_METHODS = Object.freeze({
   witness: Object.freeze({ seal: true, openAudit: true, verify: true, replay: true, sign: true, xray: true }),
   verify: Object.freeze({ envelope: true, nullTest: true, counterbalanced: true }),
   sessions: Object.freeze({
+    health: true,
     operationStatus: true,
     list: true,
     get: true,

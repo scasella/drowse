@@ -82,7 +82,13 @@ type ServiceCoverage = {
 };
 
 export const RUNTIME_SERVICE_CATALOGUE = {
+  substrates: {
+    info: internal("Model health displays the available substrate dictionaries and physical depth."),
+    domainReadout: interaction("The Model health form projects user-supplied vectors.", "drowse_navigate"),
+    loopedGrid: internal("Computes a pass-major depth grid for substrate readouts."),
+  },
   sessions: {
+    health: internal("Backend telemetry is displayed in Model health."),
     operationStatus: exposed("drowse_reconcile_job"),
     list: exposed("drowse_list_sessions"),
     get: exposed("drowse_get_state"),

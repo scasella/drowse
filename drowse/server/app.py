@@ -23,6 +23,7 @@ from drowse.server.probe_routes import register_probe_routes
 from drowse.server.profile_routes import register_profile_routes
 from drowse.server.security import DEFAULT_MAX_REQUEST_BYTES, HttpSecurityMiddleware, parse_origin
 from drowse.server.session_routes import register_session_routes
+from drowse.server.substrate_routes import register_substrate_routes
 from drowse.server.template_routes import register_template_routes
 from drowse.server.unit_routes import register_unit_routes
 from drowse.server.tree_routes import register_tree_routes
@@ -79,6 +80,7 @@ def create_app(
         register_memory_routes,
         register_template_routes,
         register_session_routes,
+        register_substrate_routes,
         register_tree_routes,
         register_profile_routes,
         register_platonic_routes,

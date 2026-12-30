@@ -114,7 +114,8 @@ def _authenticate(request: Request) -> None:
     if scheme.lower() == "bearer" and token.startswith(TOKEN_PREFIX):
         if not expected and not _local_host_ok(request):
             raise HTTPException(403, "Untrusted host")
-        if not request.app.state.witness.has_ticket(token):
+        witness = getattr(request.app.state, "witness", None)
+        if witness is None or not witness.has_ticket(token):
             raise HTTPException(403, "Unknown or expired audit ticket")
         if request.method != "POST" or request.scope["path"] not in {
             "/drowse/v1/witness/verify", "/drowse/v1/witness/replay", "/drowse/v1/witness/sign",

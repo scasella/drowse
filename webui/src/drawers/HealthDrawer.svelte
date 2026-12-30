@@ -2,6 +2,8 @@
   // The Model room's Health section (and, opened anywhere else, a dialog): what the session holds
   // now as a row of figures, the checks and warnings as rows, and the full settings reset last.
   import { Icon, IconButton, MorphText } from "@stdlogits/logprob";
+  import BackendHealth from "./BackendHealth.svelte";
+  import { runtimeClient } from "../lib/runtime/client";
   import ResetSettings from "../lib/ui/ResetSettings.svelte";
   import {
     closeDrawer,
@@ -23,7 +25,7 @@
   const uid = $props.id();
 
   const busy = $derived(healthState.busy);
-  const lastAudit = $derived(healthState.lastAudit ? new Date(healthState.lastAudit).toLocaleTimeString() : null);
+  const lastAudit = $derived(healthState.lastAudit);
   const errorMsg = $derived(healthState.error);
 
   const ppl = $derived(geometricMeanPpl(genStatus));
@@ -92,9 +94,13 @@
 
     <div class="dw-row">
       <Button {busy} disabled={busy} onclick={audit}><MorphText text={busy ? "Checking…" : "Check again"} numbers={false} /></Button>
-      {#if lastAudit}<span class="meta">Checked {lastAudit}</span>{/if}
+      {#if lastAudit !== null}<span class="meta">Checked {new Date(lastAudit).toLocaleTimeString()}</span>{/if}
     </div>
     {#if errorMsg}<p class="error" role="alert">Health check failed: {errorMsg}</p>{/if}
+
+    {#if runtimeClient.sessions?.health || runtimeClient.substrates}
+      <BackendHealth {lastAudit} />
+    {/if}
 
     <section class="dw-sec" aria-labelledby={`${uid}-now`}>
       <span class="head" id={`${uid}-now`}>Now</span>

@@ -59,6 +59,22 @@ class _CaptureComplete(BaseException):
     """
 
 
+def _capture_forward(model: Any, ids: torch.Tensor, attention_mask: torch.Tensor | None) -> None:
+    # Native backends finish the decoder before dispatching capture hooks.
+    # Keep just one vocabulary row in that case.
+    kwargs = dict(getattr(type(model), "capture_kwargs", {}))
+    if attention_mask is not None:
+        kwargs["attention_mask"] = attention_mask
+    try:
+        model(input_ids=ids, use_cache=False, **kwargs)
+    except _CaptureComplete:
+        pass
+
+
+def capture_batch_limit(model: Any) -> int:
+    return min(_CAPTURE_BATCH_MAX, getattr(type(model), "capture_batch_max", _CAPTURE_BATCH_MAX))
+
+
 class _ReusablePooledCapture:
     """Layer hooks for the per-row pooled forward.
 
@@ -123,16 +139,7 @@ class _ReusablePooledCapture:
         self._promote = promote_pooled
         try:
             with torch.inference_mode():
-                try:
-                    if attention_mask is not None:
-                        self.model(
-                            input_ids=input_ids, attention_mask=attention_mask,
-                            use_cache=False,
-                        )
-                    else:
-                        self.model(input_ids=input_ids, use_cache=False)
-                except _CaptureComplete:
-                    pass
+                _capture_forward(self.model, input_ids, attention_mask)
             if input_ids.device.type == "mps":
                 torch.mps.synchronize()
             return self.captured
@@ -245,17 +252,7 @@ def _capture_all_hidden_states(
     ]
     try:
         with torch.inference_mode():
-            try:
-                if attention_mask is not None:
-                    model(
-                        input_ids=input_ids,
-                        attention_mask=attention_mask,
-                        use_cache=False,
-                    )
-                else:
-                    model(input_ids=input_ids, use_cache=False)
-            except _CaptureComplete:
-                pass
+            _capture_forward(model, input_ids, attention_mask)
         # Single sync after the full forward pass — lazy backends (MPS)
         # may not have materialised tensor data yet.
         if input_ids.device.type == "mps":
@@ -618,7 +615,7 @@ def compute_neutral_activations(
         )
     n = len(pairs)
 
-    active_batch = _CAPTURE_BATCH_MAX
+    active_batch = capture_batch_limit(model)
     capture_layers = list(range(n_layers))
     with _ReusablePooledCapture(
         model, layers, capture_layers,

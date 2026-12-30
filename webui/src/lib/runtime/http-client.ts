@@ -1,5 +1,6 @@
 import {
   apiMemory,
+  apiSubstrates,
   apiCompiler,
   apiPlatonic,
   apiAdapters,
@@ -240,6 +241,7 @@ export class HttpRuntimeClient implements RuntimeClient {
   readonly manifolds = manifolds;
   readonly templates = apiTemplates;
   readonly memory = apiMemory;
+  readonly substrates = apiSubstrates;
   readonly compiler = apiCompiler;
   readonly platonic = apiPlatonic;
   readonly adapters = apiAdapters;

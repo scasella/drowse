@@ -325,6 +325,8 @@ Optional extras add specialized workflows:
 
 | Extra | Adds |
 |---|---|
+| `mlx` | Apple Silicon inference with MLX and mlx-lm |
+| `remote` | Local dashboard proxy for a remote Drowse server |
 | `flash` | FlashAttention 2 for supported NVIDIA CUDA models; stable and tested |
 | `cuda` | `bitsandbytes` quantization and Hugging Face `kernels` acceleration |
 | `sae` | SAELens 6.x, for published SAE releases (`sae fetch`); local SAEs need no extra |
@@ -367,6 +369,9 @@ Common options:
 
 | Option | Default | Purpose |
 |---|---:|---|
+| `--backend` | `torch` | Choose `torch` or `mlx` |
+| `--kv-policy` | `default` | Use `gt-kv-4bit` for compressed MLX full-attention caches |
+| `--remote` | none | Serve a local dashboard for a remote HTTPS origin |
 | `-d`, `--device` | `auto` | `cuda`, `mps`, `cpu`, or automatic selection |
 | `-q`, `--quantize` | none | `4bit` or `8bit` bitsandbytes quantization on CUDA |
 | `--dtype` | device default | `float32`, `bfloat16` or `float16` weights (default bf16 on CUDA/MPS, fp32 on CPU); a fit records the dtype it ran at |
@@ -399,6 +404,58 @@ Command-line flags override YAML, and `vectors:` sets the server's default
 steering only; the `experiment` verbs use exactly their own `-S`. Inspect the
 resolved configuration with `drowse config show` and validate a file with
 `drowse config validate path.yaml`.
+
+### Apple Silicon and remote dashboards
+
+```bash
+pip install "drowse.ai[mlx]"
+drowse serve mlx-community/Qwen3-4B-4bit --backend mlx -p none
+```
+
+Use a local directory or a Hub checkpoint already converted for mlx-lm.
+The same selection is available through
+`DrowseSession.from_pretrained(model_id, backend="mlx", probes=[])`.
+The decoder uses MLX, with the session's existing CPU sampler, rendering,
+capture and steering controls. It accepts residual programs and projection
+LoRA overlays. Unit writes and Torch-specific weight inspection require the
+Torch backend. MLX-native mixed-bit GT checkpoints use their stored quantization
+plan. Architecture support depends on the installed mlx-lm build, including
+native `y2k_swa` dispatch for Relic.
+
+The session chunks prefill to at most 512 positions per forward. Check
+**Model → Health** or `GET /drowse/v1/session/health` for memory, system swap
+change, KV storage and the startup RoPE check. Memory use also depends on
+context length and the checkpoint. The optional `--kv-policy gt-kv-4bit`
+stores full-attention keys and values as packed nibbles with an fp16 scale
+per 32 channels. It decompresses for attention. The 3.56× reduction applies to
+stored KV payload versus fp16. Independent Gaussian reconstruction error
+is about 8–9% relative RMS. Rotating and recurrent caches use the default policy.
+
+For remote inference, install `drowse.ai[remote]`, set
+`DROWSE_REMOTE_API_KEY` in the environment, then run
+`drowse serve --remote https://your-deployment.modal.run`. Supply only the
+HTTPS origin. The loopback dashboard forwards native REST, SSE and WebSocket
+requests. The remote credential stays on the proxy. Set `DROWSE_API_KEY`
+separately to require authentication from local clients.
+
+### Domain readouts
+
+**Model → Health → Domain readout** projects a transported vector onto a
+vocabulary, labeled pathway centroids or spectral modes. Use whitened coordinates
+for pathway vectors and centroids. Spectral energy fractions use all supplied
+modes as the denominator before truncation. The read-only HTTP surface is
+`GET /drowse/v1/substrates/info`, `POST /drowse/v1/substrates/domain-readout`
+and `POST /drowse/v1/substrates/looped-grid`. For example, send this grid request
+to inspect two recurrent passes over three physical layers.
+
+```json
+{"n_layers":3,"passes":2,"states":[[[1,0],[0,0]],[[1,0],[0,1]]]}
+```
+
+Each pass has a matrix of whitened samples. The grid indexes passes and layers
+from zero, so `P1/L0` has flat index 3. Effective rank uses singular-value
+entropy within the pass. Causal rank counts independent directions in all
+samples through that pass.
 
 ## Command-line artifact workflows
 

@@ -16,6 +16,9 @@ from transformers import (
 )
 
 from drowse.adapters.runtime import AdapterManager
+from drowse.backends import BackendError, MLXBackend, ModelBackend
+from drowse.backends.gtkv import GTKVPolicy, kv_policy_digest
+from drowse.backends.torch_backend import TorchBackend
 from drowse.reflex.rules import ReflexSpec
 from drowse.fit.capture import _capture_all_hidden_states
 from drowse.fit.corpus import RESPONSE_MAX_TOKENS, CorpusGenerator
@@ -133,6 +136,8 @@ class DrowseSession:
         model_id: str,
         *,
         device: str = "auto",
+        backend: Literal["torch", "mlx"] = "torch",
+        kv_policy: GTKVPolicy | None = None,
         dtype: torch.dtype | str | None = None,
         quantize: str | None = None,
         probes: list[str] | None = None,
@@ -195,6 +200,19 @@ class DrowseSession:
         enabled. Explicit True permits repository Python; explicit False
         overrides the environment. Only opt in for code you trust.
         """
+        if backend == "mlx":
+            from drowse.backends.mlx.session import MLXSessionModel
+
+            if compile or cuda_graphs or dtype or device not in ("auto", "mlx", "mps"):
+                raise BackendError("MLX uses checkpoint precision and Metal without torch compilation")
+            native = MLXBackend(model_id, kv_policy=kv_policy, trust_remote_code=trust_remote_code)
+            if quantize and native.model_info().weight_format != f"mlx-{quantize}":
+                raise BackendError("Select an MLX checkpoint already quantized to the requested precision")
+            return cls(cast(Any, MLXSessionModel(native)), native.tokenizer,
+                       probes=probes, system_prompt=system_prompt, max_tokens=max_tokens, dls=dls,
+                       return_top_k=return_top_k, on_progress=on_progress)
+        if backend != "torch" or kv_policy is not None:
+            raise BackendError("Select torch or mlx. Compressed KV requires mlx")
         model, tokenizer = load_model(
             model_id,
             quantize=quantize,
@@ -251,13 +269,27 @@ class DrowseSession:
         self._device = first_param.device
         self._dtype = first_param.dtype
         self.rope_check = rope_batch_row_canary(model)
+        native = getattr(model, "backend", None)
+        self.backend: ModelBackend
+        adapter_manager = AdapterManager
+        if isinstance(native, MLXBackend):
+            from drowse.backends.mlx.session import MLXAdapters
+
+            self.backend = native
+            self._steering: SteeringManager = getattr(model, "steering")
+            self.rope_check.update(supported=True, passed=native.rope_ok)
+            adapter_manager = MLXAdapters
+            self._model_info.update(device="metal", dtype=native.info.weight_format,
+                                    vram_used_gb=native.info.memory_bytes / 1e9)
+        else:
+            self._steering = SteeringManager()
+            self.backend = TorchBackend(model, self._steering, rope_ok=self.rope_check["passed"])
 
         self.config = GenerationConfig(
             max_new_tokens=max_tokens,
             system_prompt=system_prompt,
         )
 
-        self._steering = SteeringManager()
         # Compile / StaticCache / CUDA-graph routing: ``from_pretrained``
         # decides it; a model handed in directly gets ``for_model``'s routing.
         # The persistent offset hooks installed before compiling belong to the
@@ -323,7 +355,7 @@ class DrowseSession:
             model_id=self._model_info["model_id"],
         )
         self._joint_logprob_cache: dict[tuple[str, str], Any] = {}
-        self.adapters = AdapterManager(
+        self.adapters = adapter_manager(
             self._model, exclusive=self._model_exclusive, invalidate=self._invalidate_adapter_caches,
         )
 
@@ -1654,13 +1686,14 @@ class DrowseSession:
             loaded_model_fingerprint=fingerprint,
             sidecar=self.sidecar.state.digest(fingerprint) if self.sidecar is not None else "",
             adapters=self.adapters.lineage(), program=program,
+            kv_policy_digest=kv_policy_digest(getattr(self.backend, "kv_policy", None)),
             kv_policy=json.dumps({
                 "implementation": getattr(generation, "cache_implementation", None) or "default",
                 "config": getattr(generation, "cache_config", None),
             }, sort_keys=True, default=str),
             quantization=str(getattr(base, "quantization_method", None)),
             grammar=grammar.to_json() if grammar else str(self.tokenizer.chat_template),
-            dtype=str(next(self.model.parameters()).dtype), static=static,
+            dtype=getattr(self.backend, "cache_dtype", str(next(self.model.parameters()).dtype)), static=static,
         )
 
     @property

@@ -14,6 +14,8 @@
   import { MediaQuery } from "svelte/reactivity";
   import { Icon, MorphText, Segmented, Swap, Token, formatValue, tokenParts } from "@stdlogits/logprob";
   import UnitAtlas, { type AtlasField } from "./UnitAtlas.svelte";
+  import CircuitTransfer from "./CircuitTransfer.svelte";
+  import { runtimeClient } from "../../lib/runtime/client";
   import TokenStrip from "./TokenStrip.svelte";
   import LensAbsent from "../inspector/LensAbsent.svelte";
   import { depthTint } from "../../lib/charts/depth";
@@ -437,6 +439,10 @@
         {/if}
       </div>
     </div>
+
+    {#if runtimeClient.mode === "http" && runtimeClient.platonic}
+      <CircuitTransfer service={runtimeClient.platonic} selected={sel} />
+    {/if}
 
     <section class="atlas-sec" aria-label="Atlas">
       <div class="dw-sec-head">

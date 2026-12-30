@@ -45,7 +45,7 @@ def test_top_level_verbs() -> None:
 
 def test_the_unit_group() -> None:
     assert set(_subparsers(_parser_at(["unit"]))) == {
-        "read", "top", "find", "stats", "fetch", "ls", "rm",
+        "read", "top", "find", "stats", "fetch", "ls", "rm", "transfer-circuit",
     }
 
 

@@ -9,7 +9,7 @@ itself, so callers carry no invalidation duty.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -27,6 +27,9 @@ from drowse.base.paths import (
 )
 from drowse.errors import DrowseError, ManifoldExistsError, ManifoldNotFoundError
 from drowse.geometry.domains import domain_from_spec
+from drowse.geometry.platonic import PlatonicTransferReport
+from drowse.geometry.procrustes import LayerAlignment
+from drowse.store.install import ManifoldInstallConflict
 from drowse.store.manifold_folder import (
     ManifoldFolder,
     _locked_manifest,
@@ -304,27 +307,28 @@ _SOURCE_ONLY_FIELDS = (
 )
 
 
-def _transfer_paths(folder: Path, from_model: str, to_model: str) -> tuple[Path, Path]:
+def _transfer_paths(
+    folder: Path, from_model: str, to_model: str, *, source_folder: Path | None = None,
+) -> tuple[Path, Path]:
     return (
-        folder / tensor_filename(from_model),
+        (source_folder or folder) / tensor_filename(from_model),
         folder / tensor_filename(to_model, transferred_from=from_model),
     )
 
 
 def _transfer_preflight_locked(
-    folder: Path, *, from_model: str, to_model: str, force: bool,
-) -> tuple[Path, Path, bool]:
+    source: Path, target: Path, *, from_model: str, force: bool,
+) -> bool:
     """Check the source pair and classify the target with locks already held."""
-    source, target = _transfer_paths(folder, from_model, to_model)
     if not pair_is_complete(source):
         raise ManifoldNotFoundError(
-            f"manifold {folder.name!r} has no fit for source model "
+            f"manifold {source.parent.name!r} has no fit for source model "
             f"{from_model!r} at {source}"
         )
     target_published = pair_is_complete(target)
     if target_published and not force:
         raise ManifoldExistsError(f"{target} already exists; pass force=True to overwrite")
-    return source, target, target_published
+    return target_published
 
 
 def _source_layers(source: Path) -> tuple[int, ...]:
@@ -342,10 +346,9 @@ def preflight_transfer_manifold(
     """Check transfer viability and return the locked source-fit layer roster."""
     folder = Path(folder)
     with _locked_manifest(folder):
-        with locked_manifold_pairs(list(_transfer_paths(folder, from_model, to_model))):
-            source, _target, _published = _transfer_preflight_locked(
-                folder, from_model=from_model, to_model=to_model, force=force,
-            )
+        source, target = _transfer_paths(folder, from_model, to_model)
+        with locked_manifold_pairs([source, target]):
+            _transfer_preflight_locked(source, target, from_model=from_model, force=force)
             return TransferSourceProof(
                 tensor_name=source.name, layers=_source_layers(source),
             )
@@ -356,7 +359,7 @@ def transfer_manifold(
     *,
     from_model: str,
     to_model: str,
-    alignment: dict[int, Any],
+    alignment: dict[int, Any] | PlatonicTransferReport,
     transfer_quality_estimate: Optional[float] = None,
     source_model_fingerprint: str,
     target_model_fingerprint: str,
@@ -364,10 +367,13 @@ def transfer_manifold(
     target_layer_means: Mapping[int, torch.Tensor],
     force: bool = False,
     expected_source_proof: TransferSourceProof | None = None,
+    expected_nodes_sha256: str | None = None,
+    source_folder: Path | None = None,
 ) -> Path:
     """Map a fitted manifold into another model's space and publish it.
 
-    Reads the source-model fit, maps each layer's affine subspace through the
+    Reads the source-model fit from the private archive stage ``source_folder``
+    when supplied, otherwise from ``folder``. Maps each layer's affine subspace through the
     supplied factorized alignment (:func:`drowse.geometry.transfer.
     transfer_manifold_subspaces` owns the math and the mandatory target-metric
     share re-bake — a missing or non-covering target ``whitener`` raises
@@ -382,9 +388,15 @@ def transfer_manifold(
 
     folder = Path(folder)
     with _locked_manifest(folder):
-        with locked_manifold_pairs(list(_transfer_paths(folder, from_model, to_model))):
-            src_tensor, out_path, target_published = _transfer_preflight_locked(
-                folder, from_model=from_model, to_model=to_model, force=force,
+        src_tensor, out_path = _transfer_paths(folder, from_model, to_model, source_folder=source_folder)
+        with locked_manifold_pairs([src_tensor, out_path]):
+            nodes_sha256 = ManifoldFolder.load(folder).nodes_sha256()
+            if source_folder is not None and nodes_sha256 != expected_nodes_sha256:
+                raise ManifoldInstallConflict(
+                    f"{folder.parent.name}/{folder.name} already contains a different manifold"
+                )
+            target_published = _transfer_preflight_locked(
+                src_tensor, out_path, from_model=from_model, force=force,
             )
             if expected_source_proof is not None and (
                 src_tensor.name, _source_layers(src_tensor),
@@ -407,6 +419,28 @@ def transfer_manifold(
                 raise ManifoldFormatError(
                     "transfer source manifold was fitted for different loaded weights; "
                     "refit the source manifold before transfer"
+                )
+            if isinstance(alignment, PlatonicTransferReport):
+                portable = alignment
+                if (portable.source_model_id != from_model or portable.target_model_id != to_model
+                        or expected_nodes_sha256 != src.metadata.get("nodes_sha256")
+                        or expected_nodes_sha256 != nodes_sha256):
+                    raise ManifoldFormatError("Portable anchors do not match the installed source fit")
+                # Carry each source frame to its depth-matched slot. Its own
+                # dual first recovers reduced coordinates, then the new basis
+                # writes them about target neutral. Core re-bakes the geometry.
+                slots = {i: frame.source_layer for i, frame in portable.frames.items()}
+                alignment = {}
+                for i, frame in portable.frames.items():
+                    sub = src.layers.get(frame.source_layer)
+                    if sub is None or len(sub.basis) != len(frame.basis):
+                        raise ManifoldFormatError("Source frame changed since anchor extraction")
+                    offset = target_layer_means[i].cpu() - (sub.mean @ sub.read.T) @ frame.basis
+                    alignment[i] = LayerAlignment(frame.basis.T, sub.read, offset)
+                src = replace(
+                    src, layers={i: src.layers[j] for i, j in slots.items()},
+                    mahalanobis_share={i: src.mahalanobis_share[j] for i, j in slots.items()},
+                    origin={i: src.origin[j] for i, j in slots.items() if j in src.origin},
                 )
             try:
                 transferred = transfer_manifold_subspaces(
@@ -431,7 +465,7 @@ def transfer_manifold(
             if not target_published:
                 out_path.unlink(missing_ok=True)
                 out_path.with_suffix(".json").unlink(missing_ok=True)
-            metadata["nodes_sha256"] = ManifoldFolder.load(folder).nodes_sha256()
+            metadata["nodes_sha256"] = nodes_sha256
             save_manifold(transferred, out_path, metadata)
             return out_path
 
@@ -522,6 +556,8 @@ def manifold_summary(
         "fitted_models": list(tensor_variants),
         "tensor_variants": tensor_variants,
     }
+    if (folder / "anchors/manifest.json").is_file():
+        out["portable_anchors"] = True
     if include_fits:
         out["fitted"] = [
             manifold_fit_summary(mf.sidecar(stem), stem) for stem in mf.tensor_models()

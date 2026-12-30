@@ -306,6 +306,24 @@ def run_merge(args: argparse.Namespace) -> None:
     note(f"  -> run `drowse manifold fit {target_ns}/{target_name} -m MODEL` to fit")
 
 
+def run_platonic_transfer(args: argparse.Namespace) -> None:
+    from drowse.fit.platonic import transfer_pack
+
+    source = args.archive_or_name
+    if source.lower().endswith(".drowse"):
+        source = Path(source).expanduser()
+        if not source.is_file():
+            raise CliError(f"Archive {source} not found", exit_code=1)
+    with open_session(args) as session:
+        report = transfer_pack(session, source, n_nulls=args.n_nulls, seed=args.seed, save=args.save)
+    if args.json_output:
+        emit_json(report)
+    else:
+        print(f"{report['verdict']}  reality score {report['reality_score']:.4f}  p={report['p_value']:.4g}")
+        if args.save:
+            print(f"Saved {report['saved_variant']}")
+
+
 def run_transfer(args: argparse.Namespace) -> None:
     """Fit (or load) the per-layer Procrustes alignment between the two
     models' neutral activations, then map the fitted manifold through it."""
@@ -712,7 +730,7 @@ def run_compile(args: argparse.Namespace) -> None:
 
 GROUP = Verb(
     "manifold",
-    "Manifold compute (extract/generate/from-template/fit/bake/merge/transfer/compare/why/compile)",
+    "Manifold compute (extract/generate/from-template/fit/bake/merge/transfer/platonic-transfer/compare/why/compile)",
     description="Steering-vector / manifold authoring, fitting, and analysis.",
     verbs=(
         Verb("compile", "Distill a fitted geometry probe into portable scanners", run=run_compile,
@@ -870,6 +888,13 @@ GROUP = Verb(
                     help="Merged fit_mode (default: the sources' shared mode)"),
                 FORCE.but(help="Overwrite an existing manifold folder"),
             ),
+        ),
+        Verb(
+            "platonic-transfer", "Align portable anchors and test held-out reality",
+            run=run_platonic_transfer,
+            args=(arg("archive_or_name"), MODEL_REQ, MODEL_LOAD, JSON,
+                  arg("--n-nulls", type=positive_int, default=99), arg("--seed", type=int, default=0),
+                  arg("--save", action="store_true")),
         ),
         Verb(
             "transfer", "Transfer a manifold to another model via Procrustes",

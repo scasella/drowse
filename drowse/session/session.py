@@ -1151,6 +1151,56 @@ class DrowseSession:
                 engine.sidecar = sidecar
                 engine.prefix_cache, engine.last_result, engine.last_per_token_scores = previous
 
+    def portable_manifold(self, key: str) -> Manifold:
+        """Resolve the fitted raw frame, even if a folded profile is resident."""
+        self._assert_base_model()
+        if key in self.manifolds:
+            return self.manifolds[key]
+        try:
+            return self.registry.ensure_manifold_loaded(key)
+        except ManifoldNotRegisteredError:
+            if key in self.profiles:
+                return self.registry.fold_probe(key, self.profiles[key])
+            raise
+
+    @staticmethod
+    def anchor_prompts() -> list[str]:
+        """The shipped list only. Never export private home overrides by default."""
+        from importlib.resources import files
+
+        data = files("drowse").joinpath("data")
+        prompts: list[str] = json.loads(data.joinpath("baseline_prompts.json").read_bytes())
+        statements: list[str] = json.loads(data.joinpath("neutral_statements.json").read_bytes())
+        # Preserve the 48-prompt baseline as the prefix for low-rank probes.
+        return list(dict.fromkeys([
+            *prompts, *statements,
+            "The first train leaves at sunrise.", "There are four chairs around the table.",
+            "A kettle sits on the stove.", "The book has a blue cover.",
+            "One kilometer equals one thousand meters.", "Most of the path runs beside the river.",
+            "A week contains seven days.", "The next room contains a piano.",
+        ]))
+
+    def anchor_rows(self, prompts: Sequence[str], layers: Sequence[int]) -> dict[int, torch.Tensor]:
+        """Pool raw anchor texts at their last content token under verification_scope."""
+        from drowse.fit.capture import _encode_and_capture_all_batch
+        from drowse.model.tokens import last_content_index
+
+        chunks = []
+        for start in range(0, len(prompts), 8):
+            batch = prompts[start:start + 8]
+            rendered = []
+            for text in batch:
+                ids = self.tokenizer(text, return_tensors="pt")["input_ids"]
+                if not ids.shape[1]:
+                    raise RequestError("Anchor prompt has no tokens")
+                rendered.append((ids, last_content_index(ids[0].tolist(), self.tokenizer)))
+            rows = _encode_and_capture_all_batch(
+                self.model, self.tokenizer, batch, [], self.layers, self.device,
+                layer_indices=layers, rendered=rendered,
+            )
+            chunks.append({layer: value.cpu() for layer, value in rows.items()})
+        return {layer: torch.cat([chunk[layer] for chunk in chunks]) for layer in layers}
+
     def extract(
         self,
         concept: str,

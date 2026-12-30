@@ -172,6 +172,32 @@ def _print_expert(read: dict[str, Any]) -> None:
 # Runners
 # ---------------------------------------------------------------------------
 
+def run_transfer_circuit(args: argparse.Namespace) -> None:
+    import json
+    from pathlib import Path
+
+    from drowse.units.transfer import CircuitSignature, match_and_transfer_circuit
+
+    try:
+        signature = CircuitSignature.model_validate_json(Path(args.signature_json).read_bytes())
+        items = json.loads(Path(args.contrasts).read_bytes())
+    except (ValueError, OSError) as exc:
+        raise CliError(f"Cannot load circuit inputs: {exc}") from exc
+    if not isinstance(items, list):
+        raise CliError("--contrasts expects a JSON array")
+    with open_session(args) as session:
+        report = match_and_transfer_circuit(
+            session, signature, contrast_items=items, n_null_circuits=args.n_null_circuits,
+            seed=args.seed, depth_tolerance=args.depth_tolerance,
+        )
+    if args.json_output:
+        emit_json(report.to_dict())
+    else:
+        for source, target in report.matches.items():
+            print(f"{source} → {target}")
+        print(f"Predicted direction {report.fraction_predicted_direction:.1%}  p={report.p_value:.4g}")
+
+
 def run_read(args: argparse.Namespace) -> None:
     with open_session(args) as session:
         read = session.units.read(args.unit, k=args.top_k, hide_hubs=args.hide_hubs).to_dict()
@@ -325,6 +351,13 @@ GROUP = Verb(
                 "token or make up a direction; with the neuron-lens catalog's "
                 "labels where one exists (every model neuron-lens catalogs).",
     verbs=(
+        Verb(
+            "transfer-circuit", "Match attention units and test a joint ablation",
+            run=run_transfer_circuit,
+            args=(arg("signature_json"), MODEL_REQ, MODEL_LOAD, JSON, arg("--contrasts", required=True),
+                  arg("--n-null-circuits", type=positive_int, default=49),
+                  arg("--depth-tolerance", type=int, default=1), arg("--seed", type=int, default=0)),
+        ),
         Verb(
             "read", "What one unit is about, from its weights",
             run=run_read,

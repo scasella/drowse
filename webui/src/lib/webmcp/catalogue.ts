@@ -39,6 +39,7 @@ export const INTERFACE_CATALOGUE = {
 
 export const INTERFACE_FAMILIES: Record<string, CoverageEntry> = {
   memory: exposed("drowse_memory_status", "drowse_memory_parity", "drowse_memory_transplant", "drowse_memory_attach", "drowse_memory_reset", "drowse_memory_export"),
+  platonic: exposed("drowse_export_anchors", "drowse_platonic_transfer", "drowse_export_circuit", "drowse_transfer_circuit"),
   compiler: exposed("drowse_compile_probe", "drowse_backfill_probe", "drowse_probe_divergence"),
   adapters: exposed("drowse_adapter_list", "drowse_adapter_load", "drowse_adapter_update", "drowse_adapter_unload", "drowse_adapter_audit", "drowse_adapter_compare", "drowse_adapter_collide", "drowse_adapter_leakage"),
   witness: exposed("drowse_witness_seal", "drowse_witness_open_audit", "drowse_witness_verify", "drowse_witness_replay", "drowse_witness_sign", "drowse_run_envelope", "drowse_run_null_test", "drowse_run_xray"),
@@ -109,6 +110,10 @@ export const RUNTIME_SERVICE_CATALOGUE = {
     status: exposed("drowse_memory_status"), parity: exposed("drowse_memory_parity"),
     transplant: exposed("drowse_memory_transplant"), attach: exposed("drowse_memory_attach"),
     reset: exposed("drowse_memory_reset"), export: exposed("drowse_memory_export"),
+  },
+  platonic: {
+    exportAnchors: exposed("drowse_export_anchors"), transfer: exposed("drowse_platonic_transfer"),
+    exportCircuit: exposed("drowse_export_circuit"), transferCircuit: exposed("drowse_transfer_circuit"),
   },
   compiler: {
     distill: exposed("drowse_compile_probe"), backfill: exposed("drowse_backfill_probe"),

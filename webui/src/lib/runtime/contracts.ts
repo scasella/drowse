@@ -1,4 +1,5 @@
 import type {
+  AnchorExport, CircuitSignature, CircuitTransferReport, ContrastItem, PlatonicTransferResponse,
   CompileResponse, BackfillReport, DivergenceReport,
   MemoryStatus, StateExport, ReplayParity, TransplantResult,
   AdapterComparison, AdapterInfo, AdapterList, CollisionReport, LeakageReport, WeightAudit,
@@ -762,6 +763,14 @@ export interface RuntimeWitnessService {
 
 export type AdapterOptions = Partial<Pick<AdapterInfo, "scale" | "enabled" | "layers" | "sites" | "positions">>;
 type AdapterMatrices = number[][] | Record<string, number[][]>;
+export interface RuntimePlatonicService {
+  exportAnchors(body: { name: string; anchor_prompts?: string[] }): Promise<AnchorExport>;
+  transfer(body: { name?: string; archive_base64?: string; n_nulls?: number; seed?: number; save?: boolean }): Promise<PlatonicTransferResponse>;
+  exportCircuit(body: { units: string[]; probe_prompts: (string | ContrastItem)[] }): Promise<CircuitSignature>;
+  transferCircuit(body: { signature: CircuitSignature; contrast_items: ContrastItem[]; n_null_circuits?: number;
+    depth_tolerance?: number; seed?: number }): Promise<CircuitTransferReport>;
+}
+
 export interface RuntimeCompilerService {
   distill(body: { selector: string; texts: string[]; labels?: number[]; domain?: "auto" | "code" | "trace" | "prose";
     seed?: number; holdout_frac?: number; max_weights?: number; fidelity_threshold?: number }): Promise<CompileResponse>;
@@ -803,6 +812,7 @@ export interface RuntimeMemoryService {
 
 export interface RuntimeClient {
   readonly memory?: RuntimeMemoryService;
+  readonly platonic?: RuntimePlatonicService;
   readonly compiler?: RuntimeCompilerService;
   readonly adapters?: RuntimeAdapterService;
   readonly witness?: RuntimeWitnessService;
@@ -821,6 +831,7 @@ export interface RuntimeClient {
 
 export interface RuntimeServiceMap {
   memory: RuntimeMemoryService;
+  platonic: RuntimePlatonicService;
   compiler: RuntimeCompilerService;
   adapters: RuntimeAdapterService;
   witness: RuntimeWitnessService;
@@ -838,6 +849,7 @@ export type RuntimeServiceName = keyof RuntimeServiceMap;
 
 export const RUNTIME_SERVICE_METHODS = Object.freeze({
   memory: Object.freeze({ status: true, parity: true, transplant: true, attach: true, reset: true, export: true }),
+  platonic: Object.freeze({ exportAnchors: true, transfer: true, exportCircuit: true, transferCircuit: true }),
   compiler: Object.freeze({ distill: true, backfill: true, divergence: true }),
   adapters: Object.freeze({ list: true, load: true, update: true, unload: true, audit: true, compare: true, collide: true, leakage: true }),
   witness: Object.freeze({ seal: true, openAudit: true, verify: true, replay: true, sign: true, xray: true }),

@@ -1049,6 +1049,57 @@ exported conversations and scripts once with
 first). The dashboard renames the units in the conversations and sessions your browser
 saved by itself, the first time it opens them (a head becomes a Q head there).
 
+### Transfer a fitted probe or circuit
+
+A plain export writes v1. Add `--with-anchors` to write a v2 pack containing
+the prompt texts, their SHA-256 IDs, and the source probe’s neutral-relative
+readings. Fit the source manifold first. The target only needs the archive.
+
+```bash
+drowse pack export archive local/mood --with-anchors -m "$SOURCE" -o mood.drowse
+drowse manifold platonic-transfer mood.drowse -m "$TARGET" --n-nulls 99 -j
+drowse manifold platonic-transfer mood.drowse -m "$TARGET" --save
+```
+
+An installed anchored pack also works by name. The default run scores
+without publishing. For an archive, `--save` always targets `local/<name>`
+and prints the new `:from-` selector. If the pack is already there, its
+node digest must match. Only the transferred variant is added, using the
+source fit from the archive. A complete variant is never overwritten.
+To save a bundled pack, transfer its archive instead of naming `default/<name>`.
+In the HTTP dashboard use **Artifacts → Packs → Transport to current model**.
+
+The reality score is mean Pearson correlation across probe coordinates on a
+seeded holdout of one quarter of the prompts (at least four). Spearman and
+neutral-relative sign agreement accompany it. Each null shuffles held-out
+prompt identities across all layers together, keeping the alignment fixed.
+`UNIVERSAL_CONCEPT` requires a score of at least 0.5 and p ≤ 0.01.
+`PARTIAL_TRANSFER` means positive correlation with p ≤ 0.05 below that gate.
+The remaining results are labeled `MODEL_SPECIFIC_QUIRK`. These labels
+describe evidence on the selected prompts. They cannot establish universality.
+
+In **Units → Export / Transfer circuit**, export a signature from the source
+model using Q heads or gated OV neurons and several distinct yes/no probes.
+On the target, load the signature and enter a JSON array of held-out contrasts.
+The CLI accepts the same files.
+
+```bash
+drowse unit transfer-circuit circuit.json -m "$TARGET" --contrasts contrasts.json -j
+```
+
+```json
+[{"prompt":"Can penguins fly?", "positive":"yes", "negative":"no", "direction":-1}]
+```
+
+Direction −1 predicts a drop in positive-minus-negative log probability
+under joint mean ablation. Use 1 for a rise or omit the field to use the
+source circuit’s mean effect sign. Ties count as misses. Matching uses only
+the signature probes within one layer of the corresponding depth. The test
+compares against 49 random circuits of the same size, unit kinds and depth bands.
+The HTTP endpoint accepts up to 99 random circuits and requires
+`(1 + n_null_circuits) * len(contrast_items) <= 2048`. With the default
+49 random circuits, that allows 40 held-out contrasts per request.
+
 ## Development
 
 ```bash

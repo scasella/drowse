@@ -154,6 +154,11 @@ export interface AnatomyUnit {
   activation_over_scale: number | null;
 }
 
+export interface AnchorExport {
+  filename: string;
+  archive_base64: string;
+}
+
 export interface AttestationJSON {
   auditor_id: string;
   model: string;
@@ -216,6 +221,26 @@ export interface ChoiceScores {
   choices: ChoiceScore[];
 }
 
+export interface CircuitSignature {
+  source_model_id: string;
+  n_layers: number;
+  probe_prompts: ContrastItem[];
+  units: UnitSignature[];
+  effect_sign: -1 | 0 | 1;
+}
+
+export interface CircuitTransferReport {
+  source_model_id: string;
+  target_model_id: string;
+  matches: Record<string, string>;
+  similarities: Record<string, number>;
+  shifts: number[];
+  predicted_directions: number[];
+  fraction_predicted_direction: number;
+  null_rates: number[];
+  p_value: number;
+}
+
 export interface CollisionReport {
   tokens: CollisionToken[];
   top: CollisionToken[];
@@ -276,6 +301,14 @@ export interface CompiledRule {
   heldout_auroc: number | null;
   microseconds_per_doc: number;
   speedup_vs_teacher: number;
+}
+
+/** Positive minus negative joint log probability. A tie is never a hit. */
+export interface ContrastItem {
+  prompt: string;
+  positive?: string;
+  negative?: string;
+  direction?: -1 | 1 | null;
 }
 
 export interface CorrelationData {
@@ -782,6 +815,7 @@ export interface ManifoldInfo {
   hyperparams: Record<string, number | string>;
   fitted_models: string[];
   tensor_variants: Record<string, string[]>;
+  portable_anchors?: boolean;
   fitted_for_session: boolean;
   stale: boolean;
   resolved_fit_mode: string | null;
@@ -998,6 +1032,22 @@ export interface PairwiseCompareResponse {
   layers_b: number[];
   matrix: ((number | null)[])[];
   model: string | null;
+}
+
+export interface PlatonicTransferResponse {
+  source_model_id: string;
+  target_model_id: string;
+  layers: TransferredLayer[];
+  reality_score: number;
+  pearson: number;
+  spearman: number;
+  sign_agreement: number;
+  p_value: number;
+  verdict: "UNIVERSAL_CONCEPT" | "PARTIAL_TRANSFER" | "MODEL_SPECIFIC_QUIRK";
+  null_scores: number[];
+  train_indices: number[];
+  held_out_indices: number[];
+  saved_variant?: string;
 }
 
 /**
@@ -1638,6 +1688,12 @@ export interface TranscriptResponse {
   node_id: string;
 }
 
+export interface TransferredLayer {
+  source_layer: number;
+  target_layer: number;
+  cross_covariance_singular_values: number[];
+}
+
 export interface TransplantArm {
   token_ids: number[];
   text: string;
@@ -1872,6 +1928,15 @@ export interface UnitScaleJSON {
   detail: string;
   top: number;
   value: number;
+}
+
+export interface UnitSignature {
+  unit: string;
+  kind: "head" | "ov";
+  relative_depth: number;
+  profile: number[];
+  top_probe_indices?: number[];
+  effect_sign: -1 | 0 | 1;
 }
 
 /** One ranked token of a unit read, in its half's ``unit``. */

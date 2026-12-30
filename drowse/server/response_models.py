@@ -708,6 +708,7 @@ class ManifoldInfo(TypedDict):
     hyperparams: dict[str, Any]
     fitted_models: list[str]
     tensor_variants: dict[str, list[str]]
+    portable_anchors: NotRequired[bool]
     fitted_for_session: bool
     stale: bool
     resolved_fit_mode: str | None

@@ -313,6 +313,13 @@ export const apiMemory: import("./runtime/contracts").RuntimeMemoryService = {
   export: () => request(MEMORY + "/sidecar/export", jsonBody({})),
 };
 
+export const apiPlatonic: import("./runtime/contracts").RuntimePlatonicService = {
+  exportAnchors: body => request("/drowse/v1/platonic/export-anchors", jsonBody(body)),
+  transfer: body => request("/drowse/v1/platonic/transfer", jsonBody(body)),
+  exportCircuit: body => request("/drowse/v1/units/export-circuit", jsonBody(body)),
+  transferCircuit: body => request("/drowse/v1/units/transfer-circuit", jsonBody(body)),
+};
+
 export const apiCompiler: import("./runtime/contracts").RuntimeCompilerService = {
   distill: body => request("/drowse/v1/compile/distill", jsonBody(body)),
   backfill: (name, body) => request("/drowse/v1/probes/" + encodeURIComponent(name) + "/backfill", jsonBody(body)),

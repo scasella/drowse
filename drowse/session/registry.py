@@ -585,7 +585,10 @@ class ArtifactRegistry:
                 f"manifold '{key}' was fitted for different loaded weights "
                 f"under {model_id}; run `drowse manifold fit` again"
             )
-        if metadata.get("fit_mode", "authored") != "baked":
+        # Transferred pairs have source provenance, never target capture rows.
+        if transferred_from is not None and metadata.get("method") != "manifold_procrustes_transfer":
+            raise ManifoldNotRegisteredError(f"manifold '{key}' lacks transfer provenance")
+        if transferred_from is None and metadata.get("fit_mode", "authored") != "baked":
             from drowse.fit.pipeline import prepare_manifold_capture_identity
             from drowse.store.manifold_folder import ManifoldFolder
 

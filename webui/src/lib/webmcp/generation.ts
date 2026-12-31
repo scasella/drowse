@@ -8,7 +8,7 @@ import { comparisonPending } from "../stores/ab.svelte";
 import { sessionState } from "../stores/session.svelte";
 import { castState, loomTree } from "../stores/loom.svelte";
 import { currentSteeringExpression } from "../stores/steering.svelte";
-import { ensureRuntimeChannel, onWsMessage } from "../stores/ws.svelte";
+import { attachedGeometryProbes, ensureRuntimeChannel, onWsMessage } from "../stores/ws.svelte";
 import { cancelPendingAction, drainNextPendingAction, isPendingBusy, pendingActions, reservePendingGeneration } from "../stores/pending.svelte";
 import type { ChatRole, SessionInfo, WSGenerateRequest, WSSampling, WSSubmitRequest } from "../types";
 import { normalizeSteeringPositions, type SteeringPositionSelection } from "../runtime/steeringPositions";
@@ -310,6 +310,11 @@ function admit(input: Record<string, unknown>, context: ToolContext, kind: strin
               throw new ToolError("WORKSPACE_CHANGED", "The model, system prompt, cast or conversation changed while this request waited. Inspect the workspace before submitting a new request.");
             }
             const channel = await ensureRuntimeChannel();
+            // A queued job must not run without its explicitly requested pause.
+            if (payload.reflexes?.some(rule => rule.kind === "verify_pause" &&
+                (!rule.probe || !attachedGeometryProbes().includes(rule.probe)))) {
+              throw new ToolError("UNAVAILABLE", "Verify pause requires an attached geometry probe.");
+            }
             const systemPrompt = recovery.systemPrompts[index];
             try {
               if (!payload.raw && !(payload.type === "generate" && payload.fork_node_id)) payload.system_prompt = systemPrompt;

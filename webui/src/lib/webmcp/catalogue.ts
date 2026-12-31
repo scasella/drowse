@@ -131,6 +131,8 @@ export const RUNTIME_SERVICE_CATALOGUE = {
     collide: exposed("drowse_adapter_collide"), leakage: exposed("drowse_adapter_leakage"),
   },
   witness: {
+    download: interaction("Save a sealed ZIP from the Model room."),
+    uploadAudit: interaction("Users choose whether to upload a locally verified ZIP for replay."),
     seal: exposed("drowse_witness_seal"), openAudit: exposed("drowse_witness_open_audit"),
     verify: exposed("drowse_witness_verify"), replay: exposed("drowse_witness_replay"),
     sign: exposed("drowse_witness_sign"), xray: exposed("drowse_run_xray"),

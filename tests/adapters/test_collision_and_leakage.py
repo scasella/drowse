@@ -4,9 +4,51 @@ from typing import Any
 import pytest
 import torch
 
-from drowse.adapters import AdapterError, measure_nullspace_leakage, preview_collision_repair, scan_token_collisions
+from drowse.adapters import (
+    AdapterError,
+    AdapterIncompatibleError,
+    capture_adapter_subspace,
+    measure_nullspace_leakage,
+    preview_collision_repair,
+    scan_token_collisions,
+)
 from tests.adapters.conftest import write_adapter
 from tests.support.sessions import forward_logits
+
+
+def test_capture_base_subspace(tiny_session: Any, tmp_path: Path) -> None:
+    host = tiny_session
+    host.adapters.load(write_adapter(tmp_path / "multi", layers=(1, 3)), scale=25.0)
+    receipt = host.adapters.receipt()
+    v, x = capture_adapter_subspace(host, "multi", ["abc", "de"], heldout_texts="abc", rank=64)
+    assert v.keys() == x.keys() == {(1, "o_proj"), (3, "o_proj")}
+    assert host.adapters.receipt() == receipt
+    for key, basis in v.items():
+        assert basis.shape == (32, 5) and basis.is_contiguous()
+        assert x[key].shape == (3, 32)
+        assert basis.dtype == x[key].dtype == torch.float64
+        assert basis.device.type == x[key].device.type == "cpu"
+        torch.testing.assert_close(basis.T @ basis, torch.eye(5, dtype=torch.float64))
+        torch.testing.assert_close(x[key] @ basis @ basis.T, x[key])
+    host.adapters.update("multi", enabled=False)
+    compact, empty = capture_adapter_subspace(host, "multi", ["abc", "de"], rank=2)
+    assert not empty
+    for key, basis in compact.items():
+        torch.testing.assert_close(basis, v[key][:, :2])
+    with pytest.raises(AdapterError, match="rank"):
+        capture_adapter_subspace(host, "multi", "abc", rank=0)
+
+
+@pytest.mark.parametrize("weight", [None, torch.ones(1, dtype=torch.int8)])
+def test_capture_requires_floating_projection(
+    tiny_session: Any, cartridge: Path, monkeypatch: pytest.MonkeyPatch, weight: Any
+) -> None:
+    tiny_session.adapters.load(cartridge, enabled=False)
+    projection = torch.nn.Module()
+    projection.register_buffer("weight", weight)
+    monkeypatch.setitem(tiny_session.adapters.get("alpha").targets, (3, "o_proj"), projection)
+    with pytest.raises(AdapterIncompatibleError, match="floating PyTorch"):
+        capture_adapter_subspace(tiny_session, "alpha", "abc")
 
 
 def test_wave24_unprojected_tail(tiny_session: Any, tmp_path: Path) -> None:

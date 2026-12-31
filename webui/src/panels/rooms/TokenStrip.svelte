@@ -12,6 +12,9 @@
   import { tick } from "svelte";
   import { IconButton, MorphText } from "@stdlogits/logprob";
   import { chatLog, roleDisplayLabel } from "../../lib/stores/chat.svelte";
+  import { adapterState } from "../../lib/stores/adapters.svelte";
+  import { HIGHLIGHT_SAT } from "../../lib/tokens";
+  import type { TokenScore } from "../../lib/types";
   import { segmentTokens } from "../../drawers/token/cursor";
   import {
     canStep,
@@ -23,13 +26,14 @@
     type TokenCursor,
   } from "../../lib/stores/tokenCursor.svelte";
 
+  let { showCollisions = false }: { showCollisions?: boolean } = $props();
   const at = $derived(tokenCursor.at);
   const whole = $derived(at === null);
   const reply = $derived(tokenCursor.reply);
   const total = $derived(tokenCursor.total);
 
   /** One drawn token: where the cursor lands on it, its text, whether it opens its turn. */
-  interface Item { key: string; at: TokenCursor; text: string; opens: string | null; ordinal: number }
+  interface Item { key: string; at: TokenCursor; tok: TokenScore; text: string; opens: string | null; ordinal: number }
 
   /** The walk's ordinal where each segment starts. */
   const starts = $derived.by(() => {
@@ -70,6 +74,7 @@
         out.push({
           key: `${s.turnIdx}:${s.seg}:${k}`,
           at: { turnIdx: s.turnIdx, seg: s.seg, tokenIdx: k },
+          tok: tokens[k],
           text: (tokens[k]?.text ?? "").replace(/\n/g, "⏎"),
           opens,
           ordinal: start + k,
@@ -167,8 +172,15 @@
     <div class="line" bind:this={line}>
       {#if (items[0]?.ordinal ?? 0) > 0}<span class="more" aria-hidden="true">…</span>{/if}
       {#each items as item (item.key)}
+        {@const score = showCollisions ? adapterState.scores.get(item.tok) ?? 0 : 0}
+        {@const highlighted = score > 0}
+        {@const detail = highlighted ? adapterState.details.get(item.tok) : undefined}
+        {@const intensity = Math.min(55, (score / HIGHLIGHT_SAT) * 55)}
         {#if item.opens !== null}<span class="seat" aria-hidden="true">{item.opens}</span>{/if}
         <button type="button" class="t" class:on={here(item)} class:lit={inReply(item)} class:prompt={chatLog.turns[item.at.turnIdx]?.generated !== true}
+          class:flip={detail?.flip === true} class:collision={highlighted}
+          style:background-color={highlighted && !here(item) ? `color-mix(in oklch, var(--late) ${intensity}%, transparent)` : undefined}
+          data-tip={detail ? `KL ${detail.kl.toPrecision(4)} · JS ${detail.js.toPrecision(4)} · Δp ${detail.probability_drop.toPrecision(4)}` : undefined}
           tabindex="-1" aria-label={`${item.text} (token ${item.ordinal + 1})`} onmousedown={keepFocus} onclick={() => moveCursor(item.at)}>{item.text}</button>
       {/each}
       {#if (items.at(-1)?.ordinal ?? total - 1) < total - 1}<span class="more" aria-hidden="true">…</span>{/if}
@@ -203,6 +215,8 @@
   .t:hover { background: var(--wash); color: var(--ink); }
   .t.lit { background: var(--wash); color: var(--ink); }
   .t.on { background: color-mix(in oklch, var(--deep) 22%, transparent); color: var(--ink); }
+  .t.on.collision { box-shadow: inset 0 -3px var(--late); }
+  .t.flip { text-decoration: underline; text-underline-offset: 3px; }
 
   .track { position: relative; display: block; width: 100%; height: 16px; padding: 0; border: 0; background: transparent; cursor: pointer; }
   .track > i { position: absolute; top: 6px; height: 4px; border-radius: 2px; background: var(--wash2); transition: background-color var(--fast) var(--ease); }

@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,50 @@ from drowse import SamplingConfig
 from tests.adapters.conftest import write_adapter
 
 ROOT = "/drowse/v1/adapters"
+
+
+def test_text_diagnostics(tiny_session: Any, cartridge: Path, app_client: Any) -> None:
+    client = app_client(tiny_session)
+    tiny_session.adapters.load(cartridge)
+    probes = {"protected_texts": ["abc", "def"], "texts": ["xyz"], "basis_rank": 2}
+    body = {"adapter_name": "alpha", **probes}
+    response = client.post(ROOT + "/leakage", json={**body, "heldout_texts": ["other"]})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert math.isfinite(result["output_kl"]) and math.isfinite(result["cascade_amplification"])
+    assert result["sites"]
+    for row in result["sites"]:
+        assert all(math.isfinite(row[field]) for field in ("eps_basis", "eps_sample", "eps_functional"))
+    fallback = client.post(ROOT + "/leakage", json=body).json()
+    assert fallback == client.post(ROOT + "/leakage", json={**body, "heldout_texts": probes["texts"]}).json()
+    assert fallback["sites"][0]["eps_sample"] != result["sites"][0]["eps_sample"]
+
+    repair = {"adapter_new": "alpha", "mode": "input_nullspace", **probes}
+    response = client.post(ROOT + "/collide", json=repair)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert math.isfinite(preview["after_kl"]) and preview["after_kl"] >= 0
+    assert preview["kl_reduction"] == pytest.approx(preview["total_kl"] - preview["after_kl"])
+    assert -1 <= preview["retention_delta"] <= 1
+
+    # Explicit matrices take precedence even when capture would reject the prompts.
+    explicit = {"protected_basis_V": torch.eye(32).tolist(), "protected_texts": [""]}
+    assert client.post(ROOT + "/collide", json={**repair, **explicit}).json()["after_kl"] < 1e-8
+    matrices = {**body, **explicit, "heldout_activations_X": torch.eye(32).tolist()}
+    assert client.post(ROOT + "/leakage", json=matrices).status_code == 200
+
+
+def test_text_diagnostic_errors(
+    tiny_session: Any, cartridge: Path, app_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = app_client(tiny_session)
+    tiny_session.adapters.load(cartridge, enabled=False)
+    body = {"adapter_name": "alpha"}
+    missing = client.post(ROOT + "/leakage", json=body)
+    assert missing.status_code == 400 and "Provide protected_basis_V" in missing.text
+    monkeypatch.setitem(tiny_session.adapters.get("alpha").targets, (3, "o_proj"), torch.nn.Identity())
+    unsupported = client.post(ROOT + "/leakage", json={**body, "protected_texts": ["abc"]})
+    assert unsupported.status_code == 422 and "floating PyTorch" in unsupported.text
 
 
 def test_routes(tiny_session: Any, cartridge: Path, app_client: Any, tmp_path: Path) -> None:

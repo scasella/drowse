@@ -9,10 +9,13 @@ only. The offline CLI is independent of this server setting.
 import os
 
 from fastapi import APIRouter, FastAPI
-from pydantic import Field, FiniteFloat
+from pydantic import Field, FiniteFloat, model_validator
+from typing_extensions import Self
 
 from drowse.adapters import (
+    AdapterError,
     audit_adapters,
+    capture_adapter_subspace,
     measure_nullspace_leakage,
     preview_collision_repair,
     scan_token_collisions,
@@ -62,15 +65,26 @@ class CollisionRequest(NativeRequest):
     top_k: int = Field(default=10, ge=1)
     mode: RepairMode | None = None
     protected_basis_V: MatrixInput | None = None
+    protected_texts: list[str] | None = None
+    basis_rank: int = Field(default=8, ge=1, le=64)
     collision_positions: list[int] | None = None
     sites: list[str] | None = None
 
 
 class LeakageRequest(NativeRequest):
     adapter_name: str
-    protected_basis_V: MatrixInput
-    heldout_activations_X: MatrixInput
+    protected_basis_V: MatrixInput | None = None
+    heldout_activations_X: MatrixInput | None = None
+    protected_texts: list[str] | None = None
+    heldout_texts: list[str] | None = None
+    basis_rank: int = Field(default=8, ge=1, le=64)
     texts: list[str] = Field(default_factory=lambda: ["The answer is", "1 + 2 ="])
+
+    @model_validator(mode="after")
+    def check_inputs(self) -> Self:
+        if (self.protected_basis_V is None or self.heldout_activations_X is None) and not self.protected_texts:
+            raise AdapterError("Provide protected_basis_V and heldout_activations_X, or protected_texts")
+        return self
 
 
 def _compare(session: DrowseSession, req: CompareRequest) -> AdapterComparison:
@@ -132,11 +146,31 @@ def register_adapter_routes(app: FastAPI) -> None:
                     top_k=req.top_k,
                     stack=req.stack,
                 )
-            return await run_in_thread(preview_collision_repair, session, **req.model_dump())
+            options = req.model_dump(exclude={"protected_texts", "basis_rank"})
+            if req.mode == "input_nullspace" and req.protected_basis_V is None and req.protected_texts:
+                options["protected_basis_V"], _ = await run_in_thread(
+                    capture_adapter_subspace, session, req.adapter_new, req.protected_texts, rank=req.basis_rank
+                )
+            return await run_in_thread(preview_collision_repair, session, **options)
 
     @router.post("/leakage")
     async def leakage(req: LeakageRequest) -> LeakageReport:
         async with session_lock(app):
-            return await run_in_thread(measure_nullspace_leakage, session, **req.model_dump())
+            if req.protected_basis_V is not None and req.heldout_activations_X is not None:
+                v, x = req.protected_basis_V, req.heldout_activations_X
+            else:
+                assert req.protected_texts  # LeakageRequest.check_inputs
+                v, x = await run_in_thread(
+                    capture_adapter_subspace,
+                    session,
+                    req.adapter_name,
+                    req.protected_texts,
+                    heldout_texts=req.heldout_texts or req.texts,
+                    rank=req.basis_rank,
+                )
+            return await run_in_thread(
+                measure_nullspace_leakage, session, req.adapter_name, protected_basis_V=v, heldout_activations_X=x,
+                texts=req.texts,
+            )
 
     app.include_router(router)

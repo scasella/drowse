@@ -2,12 +2,13 @@
   import { onMount } from "svelte";
   import { Switch } from "@stdlogits/logprob";
   import Slider from "../../../lib/Slider.svelte";
+  import Select from "../../../lib/Select.svelte";
   import HeatmapCell from "../../../lib/charts/HeatmapCell.svelte";
   import { runtimeClient } from "../../../lib/runtime/client";
   import { userFacingError } from "../../../lib/runtime/userFacingError";
-  import { adapterState, refreshAdapters } from "../../../lib/stores/adapters.svelte";
+  import { adapterState, promptLines, refreshAdapters } from "../../../lib/stores/adapters.svelte";
   import type { AdapterOptions } from "../../../lib/runtime/contracts";
-  import type { AdapterInfo, WeightAudit } from "../../../lib/types";
+  import type { AdapterInfo, LeakageReport, WeightAudit } from "../../../lib/types";
   import AdapterCompare from "../../workbench/AdapterCompare.svelte";
 
   const service = runtimeClient.adapters;
@@ -18,6 +19,33 @@
   let error = $state("");
   let audit = $state<WeightAudit>();
   const mounted = $derived(adapterState.mounted);
+  let leakageName = $state("");
+  const leakageAdapter = $derived(mounted.find(a => a.name === leakageName) ?? mounted[0]);
+  let protectedPrompts = $state("The capital of France is Paris.\n1 + 2 = 3.\nWater freezes at 0 degrees Celsius.");
+  let heldoutPrompts = $state("The capital of Japan is Tokyo.\n2 + 3 = 5.");
+  let basisRank = $state(4);
+  let measuring = $state(false);
+  let leakageError = $state("");
+  const leakageRequest = $derived.by(() => {
+    const heldout = promptLines(heldoutPrompts);
+    return {
+      adapter_name: leakageAdapter?.name, protected_texts: promptLines(protectedPrompts),
+      heldout_texts: heldout, texts: heldout, basis_rank: basisRank,
+    };
+  });
+  let measurement = $state.raw<{ request: typeof leakageRequest; report: LeakageReport }>();
+  const leakage = $derived(measurement?.request === leakageRequest ? measurement.report : undefined);
+
+  async function measureLeakage() {
+    if (!service || busy || measuring) return;
+    const request = leakageRequest;
+    measuring = true;
+    leakageError = "";
+    measurement = undefined;
+    try { measurement = { request, report: await service.leakage(request) }; }
+    catch (err) { leakageError = userFacingError(err); }
+    finally { measuring = false; }
+  }
 
   async function run(task: () => Promise<unknown>, refresh = true) {
     if (busy) return;
@@ -151,6 +179,44 @@
           {/if}
         {/if}
       </section>
+      <section class="dw-sec" aria-label="Nullspace leakage">
+        <div class="dw-sec-head">
+          <span class="head">Nullspace leakage</span>
+          <Select ariaLabel="Leakage adapter" value={leakageAdapter.name} disabled={measuring}
+            options={mounted.map(a => ({ value: a.name, label: a.name }))} onchange={v => leakageName = v} />
+        </div>
+        <p class="meta">Use one prompt per line. Protected prompts define the basis. Held-out prompts measure leakage and output KL.</p>
+        <div class="prompts">
+          <label>Protected prompts<textarea rows="3" disabled={measuring} bind:value={protectedPrompts}></textarea></label>
+          <label>Held-out prompts<textarea rows="3" disabled={measuring} bind:value={heldoutPrompts}></textarea></label>
+        </div>
+        <div class="dw-row">
+          <label>Basis rank <input type="number" min="1" max="64" disabled={measuring} bind:value={basisRank} /></label>
+          <button class="dw-quiet" onclick={measureLeakage}
+            disabled={busy || measuring || !leakageRequest.protected_texts.length || !leakageRequest.texts.length
+              || !Number.isInteger(basisRank) || basisRank < 1 || basisRank > 64}>Measure leakage</button>
+          {#if measuring}<span class="meta" role="status">Measuring…</span>{/if}
+        </div>
+        {#if leakageError}<span role="alert">{leakageError}</span>{/if}
+        {#if leakage}
+          <div class="dw-facts">
+            <span>Output KL <b>{leakage.output_kl.toPrecision(4)}</b></span>
+            <span>Cascade amplification <b>{leakage.cascade_amplification.toPrecision(4)}</b></span>
+            {#each Object.entries(leakage.layer_kl) as [layer, kl]}<span>L{layer} {kl.toPrecision(4)}</span>{/each}
+          </div>
+          <div class="matrix">
+            <table aria-label="Nullspace leakage metrics">
+              <thead><tr><th>Layer</th><th>Site</th><th>ε_basis</th><th>ε_sample</th><th>ε_functional</th></tr></thead>
+              <tbody>
+                {#each leakage.sites as row}
+                  <tr><th>L{row.layer}</th><td>{row.site}</td><td>{row.eps_basis.toPrecision(4)}</td>
+                    <td>{row.eps_sample.toPrecision(4)}</td><td>{row.eps_functional.toPrecision(4)}</td></tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </section>
       <div class="dw-sec-head"><span class="head">Token collision</span></div>
       <AdapterCompare embedded />
     {/if}
@@ -161,7 +227,10 @@
   .lab, article { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); min-width: 0; max-width: 940px; font: var(--type-small); }
   article { padding: var(--s4); background: var(--wash); border-radius: var(--r-box); gap: var(--s2); }
   form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
-  input { flex: 1 1 105px; min-width: 0; padding: var(--s3); background: var(--field); border-radius: var(--r-row); border: 0; font: var(--type-small); color: var(--ink); }
+  input, textarea { flex: 1 1 105px; min-width: 0; padding: var(--s3); background: var(--field); border-radius: var(--r-row); border: 0; font: var(--type-small); color: var(--ink); }
+  .prompts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: var(--s3); }
+  .prompts label { display: grid; gap: var(--s1); min-width: 0; }
+  textarea { resize: vertical; }
   .path { flex: 3 1 280px; }
   .scale { display: grid; grid-template-columns: auto minmax(0, 300px) 4em; }
   .end { margin-left: auto; }

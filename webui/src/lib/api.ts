@@ -346,6 +346,16 @@ export const apiAdapters: import("./runtime/contracts").RuntimeAdapterService = 
 };
 
 export const apiWitness: import("./runtime/contracts").RuntimeWitnessService = {
+  async download(bundle_sha256) {
+    const path = `/drowse/v1/witness/bundles/${encodeURIComponent(bundle_sha256)}`;
+    const response = await fetch(path, { headers: authHeaders({ Accept: "application/zip" }) });
+    if (!response.ok) {
+      const { text, json } = await parseBody(response);
+      throw new ApiError(response.status, path, text, json);
+    }
+    return response.blob();
+  },
+  uploadAudit: body => request("/drowse/v1/witness/audit/upload", jsonBody(body)),
   seal: body => request("/drowse/v1/witness/seal", jsonBody(body)),
   openAudit: body => request("/drowse/v1/witness/audit/open", jsonBody(body)),
   verify: body => request("/drowse/v1/witness/verify", jsonBody(body)),

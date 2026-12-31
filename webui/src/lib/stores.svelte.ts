@@ -39,6 +39,7 @@ export * from "./stores/loomUi.svelte";
 export * from "./stores/pending.svelte";
 export * from "./stores/persistence.svelte";
 export * from "./stores/probes.svelte";
+export * from "./stores/reflex.svelte";
 export * from "./stores/sampling.svelte";
 export * from "./stores/savedConversations.svelte";
 export * from "./stores/session.svelte";

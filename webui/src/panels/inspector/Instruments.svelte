@@ -10,6 +10,8 @@
   // the model has a choice, and one quiet line to the rest: the full sampling settings, the system
   // prompt and a reset to the model's own defaults.
   import { MorphText, Switch, tokenParts } from "@stdlogits/logprob";
+  import { runtimeClient } from "../../lib/runtime/client";
+  import ReflexControls from "./ReflexControls.svelte";
   import ProbeRack from "../ProbeRack.svelte";
   import JLensPanel from "../JLensPanel.svelte";
   import SaePanel from "../SaePanel.svelte";
@@ -192,6 +194,8 @@
         onclick={() => void reset()}><MorphText text={settingsResetState.busy ? "Resetting…" : resetDone ? "Settings reset" : "Reset to original"} /></button>
     </div>
   </section>
+
+  {#if runtimeClient.compiler}<ReflexControls />{/if}
 
   <section class="dw-sec" aria-labelledby="instrument-sources-head">
     <span class="head" id="instrument-sources-head">Sources</span>

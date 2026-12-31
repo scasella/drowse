@@ -15,6 +15,7 @@ from drowse.base.integrity import is_sha256_digest
 
 from .bundle import MAX_BYTES, Evidence, Row, bundle_bytes, canonical, sha256, utc_now
 from .errors import AuditDenied, WitnessConflict, WitnessError
+from .verifier import verify_witness_bundle
 
 TOKEN_PREFIX = "drowse_audit_v1"  # Whole base64 quanta for the WebSocket subprotocol.
 
@@ -76,22 +77,35 @@ class AuditStore:
             raise WitnessConflict("Sealed bundle changed")
         return data
 
+    def read_bytes(self, digest: str) -> bytes:
+        return self._read(digest)
+
+    def open_uploaded(self, raw: bytes) -> AuditTicket:
+        if len(raw) > MAX_BYTES:
+            raise WitnessError("Archive exceeds size limit")
+        report = verify_witness_bundle(raw)
+        if report.status not in ("PASS", "FAIL_CLAIM"):
+            raise WitnessError(f"Cannot audit uploaded bundle: {report.status}")
+        return self._issue(sha256(raw), None, raw)
+
     def open(
         self, *, digest: str | None = None, revision: int | None = None, snapshot: Evidence | None = None
     ) -> AuditTicket:
         if digest is not None:
             self._read(digest)
+            return self._issue(digest, revision)
         elif snapshot is None or revision is None:
             raise WitnessError("Choose a sealed bundle or a workspace revision")
-        else:
-            data = bundle_bytes(**vars(snapshot))
-            digest = sha256(data)
-            with self._lock:
+        data = bundle_bytes(**vars(snapshot))
+        return self._issue(sha256(data), revision, data)
+
+    def _issue(self, digest: str, revision: int | None, data: bytes | None = None) -> AuditTicket:
+        ticket = AuditTicket(TOKEN_PREFIX + secrets.token_urlsafe(32), digest, revision)
+        with self._lock:
+            if data is not None:
                 self._snapshots[digest] = data
                 while sum(map(len, self._snapshots.values())) > MAX_BYTES or len(self._snapshots) > 32:
                     self._snapshots.pop(next(iter(self._snapshots)))
-        ticket = AuditTicket(TOKEN_PREFIX + secrets.token_urlsafe(32), digest, revision)
-        with self._lock:
             self._tickets[ticket.audit_id] = ticket
             if len(self._tickets) > 1024:
                 self._tickets.pop(next(iter(self._tickets)))
@@ -100,20 +114,23 @@ class AuditStore:
     def has_ticket(self, audit_id: str) -> bool:
         with self._lock:
             ticket = self._tickets.get(audit_id)
-            return ticket is not None and (ticket.workspace_revision is None or ticket.bundle_sha256 in self._snapshots)
+            return ticket is not None and (
+                ticket.bundle_sha256 in self._snapshots
+                or (ticket.workspace_revision is None and self.path(ticket.bundle_sha256).is_file())
+            )
 
     def resolve(self, audit_id: str, revision: int) -> tuple[AuditTicket, bytes]:
         with self._lock:
             ticket = self._tickets.get(audit_id)
             if ticket is None:
                 raise AuditDenied("Unknown or expired audit ticket")
-            if ticket.workspace_revision is not None:
-                if revision != ticket.workspace_revision:
-                    raise WitnessConflict("Workspace revision changed")
-                data = self._snapshots.get(ticket.bundle_sha256)
-                if data is None:
-                    raise AuditDenied("Workspace snapshot expired")
+            if ticket.workspace_revision is not None and revision != ticket.workspace_revision:
+                raise WitnessConflict("Workspace revision changed")
+            data = self._snapshots.get(ticket.bundle_sha256)
+            if data is not None:
                 return ticket, data
+            if ticket.workspace_revision is not None:
+                raise AuditDenied("Workspace snapshot expired")
         return ticket, self._read(ticket.bundle_sha256)
 
     def _mac(self, record: Row) -> str:

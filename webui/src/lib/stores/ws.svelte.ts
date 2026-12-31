@@ -63,12 +63,14 @@ import {
 import {
   MAX_SPARKLINE,
   highlightState,
+  probeRack,
   refreshProbeList,
   resetProbeStreams,
   setProbeAggregates,
   snapshotProbeBaseline,
   updateProbesFromReadings,
 } from "./probes.svelte";
+import { activeReflexSpecs, recordReflexEvents } from "./reflex.svelte";
 import { buildSamplingPayload, samplingState } from "./sampling.svelte";
 import { refreshSession } from "./session.svelte";
 import {
@@ -687,8 +689,9 @@ function handleWsMessage(msg: WSServerMessage, receivedAt = performance.now()): 
       return;
     }
     case "reflex_pause":
-      // The result receipt carries the same event for WebMCP reconciliation.
-      break;
+      recordReflexEvents(msg.node_id, [msg]);
+      pushToast(`Paused by ${msg.kind} at token #${msg.position}`);
+      return;
     case "done": {
       adoptStreamingNode(msg.node_id);
       const lastSibling = msg.sibling_index + 1 >= msg.sibling_count || msg.result.finish_reason === "cancelled";
@@ -714,6 +717,10 @@ function handleWsMessage(msg: WSServerMessage, receivedAt = performance.now()): 
         setProbeAggregates(mergedReadings(msg.result?.measurements));
       }
       const turn = _currentWriteTurn();
+      if (msg.result?.reflex_events?.length) {
+        recordReflexEvents(msg.node_id, msg.result.reflex_events);
+        if (turn) turn.reflexEvents = msg.result.reflex_events;
+      }
       if (turn) {
         // A stateless reply (a comparison) has no node to resync from; its
         // text is whole on ``done`` even when the stream dropped frames. The
@@ -862,6 +869,10 @@ function handleWsMessage(msg: WSServerMessage, receivedAt = performance.now()): 
 
 // ------------------------------------------------- send primitives ---
 
+export function attachedGeometryProbes(): string[] {
+  return probeRack.active.filter(name => probeRack.entries.get(name)?.info.family === "geometry");
+}
+
 export interface SendGenerateOpts {
   append_same_role?: boolean;
   stateless?: boolean;
@@ -989,8 +1000,12 @@ async function sendSubmitNow(
   const parent = requestedParent === "active@drain"
     ? loomTree.active_node_id
     : requestedParent;
+  const reflexes = generatedRole !== null && (opts.n ?? 1) === 1
+    ? activeReflexSpecs(attachedGeometryProbes())
+    : undefined;
   const payload: WSClientMessage = {
     type: "submit",
+    ...(reflexes ? { reflexes } : {}),
     text,
     authored_role: authoredRole,
     generated_role: generatedRole,
@@ -1046,8 +1061,12 @@ export async function sendGenerate(
   // Update genStatus.maxTokens locally so the progress bar widths know
   // their target before the first token lands.
   genStatus.maxTokens = sampling?.max_tokens ?? samplingState.max_tokens;
+  const reflexes = !opts.stateless && (opts.n ?? 1) === 1
+    ? activeReflexSpecs(attachedGeometryProbes())
+    : undefined;
   const payload: WSClientMessage = {
     type: "generate",
+    ...(reflexes ? { reflexes } : {}),
     ...(opts.append_same_role !== undefined ? { append_same_role: opts.append_same_role } : {}),
     // A continue: no committed turn, the model speaks next from the
     // anchor node.

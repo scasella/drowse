@@ -908,6 +908,7 @@ export interface ChatTurn {
   aggregateReadings?: Record<string, number>;
   /** Why the reply ended, set at done and from the loom node. */
   finishReason?: FinishReason;
+  reflexEvents?: ReflexEvent[];
   tokensSoFar?: number;
   perplexity?: number;
   /** Logit-pass: per-turn mean chosen-token logprob (response span only,

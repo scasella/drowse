@@ -26,6 +26,7 @@ import type {
 import { isScalarReading } from "../types";
 import {
   COLLISION_TARGET,
+  DIVERGENCE_TARGET,
   ENTROPY_TARGET,
   PROBABILITY_TARGET,
   SURPRISE_TARGET,
@@ -365,6 +366,7 @@ export function highlightScale(target: string | null): number {
     target === SURPRISE_TARGET ||
     target === PROBABILITY_TARGET ||
     target === COLLISION_TARGET ||
+    target === DIVERGENCE_TARGET ||
     target === ENTROPY_TARGET
   ) return HIGHLIGHT_SAT;
   const { base, axis } = parseProbeTarget(target);

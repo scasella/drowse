@@ -100,13 +100,17 @@
   import type { ChatRole, ChatTurn, TokenScore } from "../lib/types";
   import {
     COLLISION_TARGET,
+    DIVERGENCE_TARGET,
     ENTROPY_TARGET,
     SURPRISE_TARGET,
     tokenLead,
   } from "../lib/tokens";
   import {
+    doubtSpanTooltip,
     highlightStyleString,
+    isDoubtSpanToken,
   } from "../lib/highlight";
+  import { reflexEventState } from "../lib/stores/reflex.svelte";
   import Select from "../lib/Select.svelte";
   import Combobox from "../lib/Combobox.svelte";
   import { runtimeOperationAvailability } from "../lib/runtime/ui-capabilities";
@@ -704,6 +708,7 @@
   const builtInHighlightOptions = $derived.by<{ value: string; label: string }[]>(() => [
     { value: SURPRISE_TARGET, label: "Token surprisal" },
     ...(runtimeClient.adapters ? [{ value: COLLISION_TARGET, label: "Token collision" }] : []),
+    ...(runtimeClient.compiler ? [{ value: DIVERGENCE_TARGET, label: "Confabulation divergence" }] : []),
     ...(samplerEntropyAvailable
       ? [{ value: ENTROPY_TARGET, label: "Sampler entropy" }]
       : []),
@@ -1430,6 +1435,7 @@
   {:else}
   {@const generating = genStatus.active && (isShadow ? abState.pendingTurnIdx === turnIdx : !abState.processingAb && chatLog.pendingIndex === turnIdx)}
   {@const user = turn.role === "user"}
+  {@const reflexEvents = turn.reflexEvents ?? (turn.nodeId ? reflexEventState.byNode.get(turn.nodeId) : undefined)}
   <div class="dw-turn msg" class:user class:shadow={isShadow} class:historical={turnIdx < chatLog.turns.length - 8} in:rise>
     <span class="dw-seat" class:end={user}>{seatLabel(turn)}</span>
 
@@ -1477,6 +1483,8 @@
           {@const parts = tokenLead(tok.text)}
           {parts.lead}<span
             class="tok"
+            class:doubt-span={isDoubtSpanToken(tok)}
+            data-tip={doubtSpanTooltip(tok)}
             class:sel={chosen}
             use:arrivals.reveal={genStatus.active ? tok : null}
             data-cursor="inspect"
@@ -1507,6 +1515,14 @@
       {/if}
       {#if !generating && turn.finishReason === "cancelled"}
         <span class="dw-cut" data-tip="A Stop or a closed page ended this reply before the model finished">stopped early</span>
+      {:else if !generating && turn.finishReason === "reflex_stop"}
+        <span class="dw-cut" data-tip="A live reflex stopped this reply">paused by reflex</span>
+      {/if}
+      {#if reflexEvents?.length}
+        <span class="meta">
+          reflex: {reflexEvents.slice(-2).map(ev => `${ev.kind} (${ev.action} @ #${ev.position})`).join(" · ")}
+          {#if reflexEvents.length > 2} · {reflexEvents.length - 2} earlier{/if}
+        </span>
       {/if}
       {#if turn.meanLogprob != null && Number.isFinite(turn.meanLogprob)}
         <span data-tip="Sequence perplexity">perplexity <MorphText text={Math.exp(-turn.meanLogprob).toFixed(1)} /></span>
@@ -1574,6 +1590,10 @@
   .tok:not(.tinted):hover { background: var(--wash2); padding-block: 2px; }
   .tok.sel, .tok.sel:hover { background: var(--ink); color: var(--paper); padding-block: 2px; }
   .tok:focus-visible { outline-offset: 1px; }
+  .tok.doubt-span {
+    text-decoration: underline wavy color-mix(in oklch, var(--late) 85%, var(--ink));
+    text-underline-offset: 3px;
+  }
 
   .thinking-block { display: grid; gap: var(--s2); min-width: 0; }
   .thinking-toggle { display: inline-flex; align-items: center; gap: var(--s1); justify-self: start; }

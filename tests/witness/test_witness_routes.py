@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,62 @@ def test_ticket_and_replay(tiny_session: Any, app_client: Any, isolated_home: Pa
     assert sha256(path.read_bytes()) == digest
     path.write_bytes(b"changed")
     assert client.post(BASE + "verify", json={}).status_code == 409
+
+
+def test_download_and_uploaded_replay(tiny_session: Any, app_client: Any, isolated_home: Path) -> None:
+    tiny_session.generate("Hi", sampling=SamplingConfig(max_tokens=2, seed=1))
+    client = app_client(tiny_session, api_key="proposer")
+    client.headers["authorization"] = "Bearer proposer"
+    seal = client.post(BASE + "seal", json={}).json()
+    digest = seal["bundle_sha256"]
+    url = BASE + "bundles/" + digest
+    download = client.get(url)
+    assert download.status_code == 200
+    assert download.headers["content-type"] == "application/zip"
+    assert download.headers["content-disposition"] == f'attachment; filename="{digest}.drowse-witness.zip"'
+    assert download.headers["x-content-type-options"] == "nosniff"
+    raw = download.content
+    assert sha256(raw) == digest
+    assert client.get(BASE + "bundles/bad").status_code == 400
+    assert client.get(BASE + "bundles/" + "0" * 64).status_code == 400
+
+    path = isolated_home / "witness" / seal["filename"]
+    path.unlink()
+    upload = BASE + "audit/upload"
+    body = {"bundle_base64": base64.b64encode(raw).decode()}
+    assert client.post(upload, json={"bundle_base64": "!"}).status_code == 400
+    tampered = raw.replace(b'"format_version":1', b'"format_version":2')
+    assert client.post(upload, json={"bundle_base64": base64.b64encode(tampered).decode()}).status_code == 400
+    assert not client.app.state.witness._snapshots
+    response = client.post(upload, json=body)
+    assert response.status_code == 200, response.text
+    ticket = response.json()
+    assert ticket == dict(audit_id=ticket["audit_id"], bundle_sha256=digest, workspace_revision=None, read_only=True)
+    assert not path.exists()
+    assert client.get(url).status_code == 400
+    client.headers["authorization"] = "Bearer " + ticket["audit_id"]
+    assert client.get(url).status_code == 403
+    assert client.post(upload, json=body).status_code == 403
+    assert client.post(BASE + "verify", json={}).json()["status"] == "PASS"
+    assert client.post(BASE + "replay", json={}).json()["exact_match_rate"] == 1
+
+
+def test_xray_upload_with_failed_claim(tiny_session: Any, app_client: Any, isolated_home: Path) -> None:
+    client = app_client(tiny_session)
+    result = client.post(BASE + "xray", json={"max_tokens": 2}).json()
+    claim = dict(id="count", metric="n_checks", op=">", threshold=7, claimed_value=7)
+    seal = client.post(BASE + "seal", json={"result_id": result["result_id"], "claims": [claim]}).json()
+    digest = seal["bundle_sha256"]
+    ticket = client.post(BASE + "audit/open", json={"bundle_sha256": digest}).json()
+    original = client.post(BASE + "replay", json={"audit_id": ticket["audit_id"]}).json()
+    assert original["exact_match_rate"] == 1
+    raw = client.get(BASE + "bundles/" + digest).content
+    (isolated_home / "witness" / seal["filename"]).unlink()
+    assert not client.app.state.witness.has_ticket(ticket["audit_id"])
+    uploaded = client.post(BASE + "audit/upload", json={"bundle_base64": base64.b64encode(raw).decode()}).json()
+    body = {"audit_id": uploaded["audit_id"]}
+    assert client.post(BASE + "verify", json=body).json()["status"] == "FAIL_CLAIM"
+    assert client.post(BASE + "replay", json=body).json() == original
 
 
 def test_revision(tiny_session: Any, app_client: Any) -> None:

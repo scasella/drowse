@@ -5,7 +5,7 @@
   import { runtimeClient } from "../../lib/runtime/client";
   import { userFacingError } from "../../lib/runtime/userFacingError";
   import { goto } from "../../lib/stores/rooms.svelte";
-  import { adapterState, colorCollisions, refreshAdapters } from "../../lib/stores/adapters.svelte";
+  import { adapterState, colorCollisions, promptLines, refreshAdapters } from "../../lib/stores/adapters.svelte";
   import { chatLog } from "../../lib/stores/chat.svelte";
   import { setHighlightTarget } from "../../lib/stores/probes.svelte";
   import { COLLISION_TARGET } from "../../lib/tokens";
@@ -27,6 +27,16 @@
   const reference = $derived(options.some(o => o.value === left) ? left : "");
   const candidates = $derived(options.filter(o => o.value !== reference));
   const adapter = $derived(candidates.find(o => o.value === right)?.value ?? candidates[0]?.value ?? "");
+  const selectedAdapter = $derived(adapterState.mounted.find(a => a.name === adapter));
+  const activeSites = $derived(selectedAdapter?.sites ?? selectedAdapter?.available_sites ?? []);
+  let repairSites = $state<string[]>([]);
+  $effect(() => {
+    repairSites = activeSites.slice(0, Math.max(1, activeSites.length - 1));
+  });
+  let protectedPrompts = $state("The capital of France is Paris.\n1 + 2 = 3.");
+  let basisRank = $state(4);
+  type RepairMode = "mask_positions" | "shift_centroid" | "site_filter" | "input_nullspace";
+  let lastRepairMode = $state<RepairMode>();
   const latest = $derived(chatLog.turns.at(-1));
   const peak = $derived(scan?.top[0]?.kl ?? 0);
   const key = $derived(JSON.stringify([adapterState.revision, prompt, reference, adapter, stack]));
@@ -43,8 +53,8 @@
     if (!embedded) void run(refreshAdapters);
   });
 
-  function evaluate(action: "compare" | "scan" | "mask_positions" | "shift_centroid") {
-    if (!service) return;
+  function evaluate(action: "compare" | "scan" | RepairMode) {
+    if (!service || busy || !prompt) return;
     const current = key;
     const pair = { adapter_old: reference || undefined, adapter_new: adapter };
     void run(async () => {
@@ -54,12 +64,15 @@
         comparison = await service.compare({ ...pair, prompt, seed: 0 });
         return;
       }
-      const result = await service.collide({
-        ...pair, texts: [prompt], stack, ...(action === "scan" ? {} : { mode: action, collision_positions: selected }),
-      });
+      const repair = action === "scan" ? {}
+        : action === "site_filter" ? { mode: action, sites: repairSites }
+        : action === "input_nullspace" ? { mode: action, protected_texts: promptLines(protectedPrompts), basis_rank: basisRank }
+        : { mode: action, collision_positions: selected };
+      const result = await service.collide({ ...pair, texts: [prompt], stack, ...repair });
       if (current !== key) return;
+      if (!scan || action === "scan") selected = result.top.slice(0, 1).map(t => t.position);
       scan = result;
-      if (action === "scan") selected = result.top.slice(0, 1).map(t => t.position);
+      lastRepairMode = action === "scan" ? undefined : action;
       const turn = [...chatLog.turns].reverse().find(t => t.text === prompt);
       if (colorCollisions(turn?.tokens ?? [], result.tokens)) {
         setHighlightTarget(COLLISION_TARGET);
@@ -127,16 +140,43 @@
         <button class="dw-quiet" disabled={busy || !selected.length} onclick={() => evaluate("mask_positions")}>Preview mask</button>
         <button class="dw-quiet" disabled={busy || !selected.length} onclick={() => evaluate("shift_centroid")}>Remove mean shift</button>
       </div>
-      {#if scan.after_kl !== undefined}
-        <p>KL after repair {scan.after_kl.toPrecision(4)} · {scan.rescued} rescued · {scan.regressed} regressed · retention change {pct(scan.retention_delta ?? 0)}</p>
-      {/if}
+    {/if}
+    {#if selectedAdapter}
+      <div class="dw-row">
+        <span class="meta">Keep sites</span>
+        {#each activeSites as site}
+          <button class="chip" aria-pressed={repairSites.includes(site)} disabled={busy}
+            onclick={() => repairSites = repairSites.includes(site) ? repairSites.filter(s => s !== site) : [...repairSites, site]}>{site}</button>
+        {/each}
+        <button class="dw-quiet" disabled={busy || !prompt || !repairSites.length} onclick={() => evaluate("site_filter")}>Preview site filter</button>
+      </div>
+      <details>
+        <summary>Input nullspace repair</summary>
+        <div class="dw-row">
+          <label class="protected">Protected prompts
+            <textarea bind:value={protectedPrompts} disabled={busy} rows="2" placeholder="One prompt per line"></textarea>
+          </label>
+          <label>Rank <input type="number" min="1" max="64" disabled={busy} bind:value={basisRank} /></label>
+          <button class="dw-quiet" disabled={busy || !prompt || !protectedPrompts.trim()
+            || !Number.isInteger(basisRank) || basisRank < 1 || basisRank > 64}
+            onclick={() => evaluate("input_nullspace")}>Preview input nullspace</button>
+        </div>
+      </details>
+    {/if}
+    {#if resultKey === key && scan?.after_kl !== undefined && lastRepairMode}
+      <p role="status">After {lastRepairMode}: KL {scan.after_kl.toPrecision(4)} · ΔKL {scan.kl_reduction?.toPrecision(4)} · {scan.rescued} rescued · {scan.regressed} regressed · retention {pct(scan.retention_delta ?? 0)}</p>
     {/if}
   </section>
 {/if}
 
 <style>
   section { padding-block: var(--s2); font: var(--type-small); }
-  textarea, .replies > div { padding: var(--s3); border: 0; border-radius: var(--r-box); background: var(--wash); color: var(--ink); min-width: 0; font: var(--type-body); resize: vertical; }
+  input, textarea, .replies > div { padding: var(--s3); border: 0; border-radius: var(--r-box); background: var(--wash); color: var(--ink); min-width: 0; font: var(--type-body); resize: vertical; }
+  summary, .chip { cursor: pointer; color: var(--ink2); }
+  details .dw-row { margin-top: var(--s2); }
+  .protected { flex: 1 1 280px; display: grid; gap: var(--s1); min-width: 0; }
+  .chip { padding: var(--s1) var(--s2); border-radius: var(--r-row); font: var(--type-meta); border: 0; background: var(--wash); }
+  .chip[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
   .replies { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: var(--s2); }
   .replies p, .tokens { overflow-wrap: anywhere; white-space: pre-wrap; }
   .tokens { line-height: 2; }

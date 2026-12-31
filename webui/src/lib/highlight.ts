@@ -10,7 +10,9 @@
 import { highlightState, highlightScale, probeRack } from "./stores.svelte";
 import {
   COLLISION_TARGET,
+  DIVERGENCE_TARGET,
   ENTROPY_TARGET,
+  HIGHLIGHT_SAT,
   PROBABILITY_TARGET,
   SURPRISE_TARGET,
   entropyScore,
@@ -22,7 +24,12 @@ import {
   tokenBackgroundStyle,
 } from "./tokens";
 import { adapterState } from "./stores/adapters.svelte";
+import { divergenceState, tokenDivergenceInfo } from "./stores/reflex.svelte";
 import type { TokenScore } from "./types";
+
+function firstGeometryProbe(): string | undefined {
+  return probeRack.active.find(name => probeRack.entries.get(name)?.info.family === "geometry");
+}
 
 /** Score lookup for one token against one highlight target.
  *
@@ -38,11 +45,32 @@ export function highlightScoreFor(
   target: string | null,
 ): number | undefined {
   if (!target) return undefined;
+  if (target === DIVERGENCE_TARGET) {
+    void divergenceState.revision;
+    const info = tokenDivergenceInfo(t, firstGeometryProbe());
+    return info ? Math.max(0, info.gap) * HIGHLIGHT_SAT : undefined;
+  }
   if (target === COLLISION_TARGET) return adapterState.scores.get(t);
   if (target === SURPRISE_TARGET) return surpriseScore(t.logprob);
   if (target === PROBABILITY_TARGET) return probabilityScore(t.logprob);
   if (target === ENTROPY_TARGET) return entropyScore(t.samplerEntropy);
   return probeScoreForTarget(t, target);
+}
+
+export function isDoubtSpanToken(t: TokenScore): boolean {
+  void divergenceState.revision;
+  return divergenceState.flagged.has(t) ||
+    (highlightState.target === DIVERGENCE_TARGET && tokenDivergenceInfo(t, firstGeometryProbe())?.flagged === true);
+}
+
+export function doubtSpanTooltip(t: TokenScore): string | undefined {
+  if (highlightState.target !== DIVERGENCE_TARGET && !isDoubtSpanToken(t)) return undefined;
+  const info = tokenDivergenceInfo(t, firstGeometryProbe());
+  if (!info) return undefined;
+  const parts = [`Confabulation divergence ${info.gap.toFixed(3)}`];
+  if (info.p != null) parts.push(`p=${info.p.toFixed(3)}`);
+  if (info.z != null) parts.push(`z=${info.z.toFixed(3)}`);
+  return parts.join(" · ");
 }
 
 /** Background style for one token under the current highlight selection.

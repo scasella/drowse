@@ -19,6 +19,7 @@
   import { getRuntimeClient } from "../../lib/runtime/registry";
   import { userFacingError } from "../../lib/runtime/userFacingError";
   import { genStatus, effectiveRawMode } from "../../lib/stores/chat.svelte";
+  import { adapterState, colorCollisions, refreshAdapters } from "../../lib/stores/adapters.svelte";
   import { loomTree } from "../../lib/stores/loom.svelte";
   import { goto } from "../../lib/stores/rooms.svelte";
   import { showInstrument } from "../../lib/commands";
@@ -34,10 +35,18 @@
   import type { ScalarReadingJSON } from "../../lib/types";
 
   const anatomyAvailable = replayCapabilities(getRuntimeClient().instruments).tokenAnatomy;
+  const adapters = getRuntimeClient().adapters;
+  const scanAdapter = $derived(adapterState.mounted.find(a => a.enabled) ?? adapterState.mounted[0]);
+  let scanningCollisions = $state(false);
+  let collisionError = $state("");
+  let collisionNote = $state("");
   /** A runtime without the anatomy (the browser's) replays the lens readout instead. */
   const readoutAvailable = $derived(instrumentFamily("lens")?.capabilities.token_readout === true);
   onMount(() => {
     if (lensSourceState.sources.length === 0) void refreshLensSources();
+    if (adapters && !adapterState.mounted.length) {
+      void refreshAdapters().catch(err => { collisionError = userFacingError(err); });
+    }
   });
   /** A lens to read with: the anatomy reads through the R lens or any active lens, the readout
    *  through the R lens (the workbench's token view gates on the same answer). */
@@ -54,6 +63,30 @@
   const whole = $derived(cursorToken === null);
   // ---------- the whole reply: its lens probes, else its last token
   const reply = $derived(tokenCursor.reply);
+  const scanTurn = $derived(reply?.turn);
+  const scanTarget = $derived({ turn: scanTurn, text: scanTurn?.text, revision: adapterState.revision });
+  $effect(() => {
+    void scanTarget;
+    collisionNote = "";
+    collisionError = "";
+  });
+
+  async function scanReplyCollisions() {
+    const current = scanTarget;
+    if (!adapters || !scanAdapter || !current.turn || !current.text || scanningCollisions || genStatus.active) return;
+    scanningCollisions = true;
+    collisionError = "";
+    collisionNote = "";
+    try {
+      const res = await adapters.collide({ texts: [current.text], adapter_new: scanAdapter.name });
+      if (current !== scanTarget) return;
+      collisionNote = colorCollisions(current.turn.tokens ?? [], res.tokens)
+        ? `${res.tokens.length} tokens aligned · ${res.flips} flips · peak KL ${adapterState.peakKl.toPrecision(3)}`
+        : "Raw token IDs differ from the reply. Shading is off.";
+    } catch (err) {
+      if (current === scanTarget) collisionError = userFacingError(err);
+    } finally { scanningCollisions = false; }
+  }
   const aggregate = $derived(reply?.nodeId ? (loomTree.nodes.get(reply.nodeId)?.aggregate_measurements?.instruments.lens ?? null) : null);
   const replyPins = $derived(Object.entries(aggregate?.readings ?? {}) as [string, ScalarReadingJSON][]);
   /** Whole with no lens probes over the reply: the room reads the reply's last token instead. */
@@ -126,7 +159,16 @@
 </script>
 
 <div class="dw-room lens">
-  <TokenStrip />
+  <TokenStrip showCollisions={true} />
+  {#if adapters && scanAdapter && reply?.turn.text}
+    <div class="dw-row">
+      <button type="button" class="dw-quiet" disabled={scanningCollisions || genStatus.active}
+        onclick={scanReplyCollisions}>Scan reply collisions</button>
+      <span class="meta">{scanAdapter.name} vs. base</span>
+      <span class="meta" role="status">{scanningCollisions ? "Scanning…" : collisionNote}</span>
+    </div>
+  {/if}
+  {#if collisionError}<span class="meta" role="alert">{collisionError}</span>{/if}
 
   {#if !lensReady}
     <div class="dw-empty">
@@ -149,7 +191,10 @@
   {:else}
     <section class="dw-sec" aria-labelledby="lens-token-head">
       <div class="dw-sec-head">
-        <span class="head" id="lens-token-head">{#if token}{lastStands ? "Last token" : "At"} <Token token={token.token.text} />{/if}</span>
+        <span class="head" id="lens-token-head">{#if token}{lastStands ? "Last token" : "At"} <Token token={token.token.text} />
+          {@const d = adapterState.details.get(token.token)}
+          {#if d}<span class="telemetry">KL {d.kl.toPrecision(3)} · JS {d.js.toPrecision(3)} · Δp {d.probability_drop.toPrecision(3)}{d.flip ? " · flip" : ""}</span>{/if}
+        {/if}</span>
         {#if lastStands}
           <button type="button" class="dw-quiet" onclick={() => showInstrument("lens")}>Watch a word<Icon name="right" /></button>
         {/if}
@@ -190,6 +235,7 @@
 
 <style>
   .lens { max-width: 960px; }
+  .telemetry { padding: var(--s1) var(--s2); border-radius: var(--r-row); background: var(--wash); font: var(--type-meta); font-variant-numeric: tabular-nums; }
   .read, .probes { transition: opacity var(--fast) var(--ease); }
   .read.stale, .probes.stale { opacity: 0.55; }
   .ghost { display: grid; gap: 2px; }

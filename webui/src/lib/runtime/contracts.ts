@@ -750,6 +750,8 @@ export interface RuntimeVerifyService {
 }
 
 export interface RuntimeWitnessService {
+  download?(bundle_sha256: string): Promise<Blob>;
+  uploadAudit?(body: { bundle_base64: string }): Promise<AuditTicketJSON>;
   seal(body: {
     result_id?: string; expected_revision?: number;
     claims?: { id: string; metric: string; op: ">=" | "<=" | ">" | "<" | "=="; threshold: number; claimed_value: number }[];
@@ -792,9 +794,11 @@ export interface RuntimeAdapterService {
     texts: string[]; adapter_old?: string; adapter_new: string; stack?: boolean; top_k?: number;
     mode?: "mask_positions" | "shift_centroid" | "site_filter" | "input_nullspace";
     collision_positions?: number[]; sites?: string[]; protected_basis_V?: AdapterMatrices;
+    protected_texts?: string[]; basis_rank?: number;
   }): Promise<CollisionReport>;
   leakage(body: {
-    adapter_name: string; protected_basis_V: AdapterMatrices; heldout_activations_X: AdapterMatrices; texts?: string[];
+    adapter_name: string; protected_basis_V?: AdapterMatrices; heldout_activations_X?: AdapterMatrices; texts?: string[];
+    protected_texts?: string[]; heldout_texts?: string[]; basis_rank?: number;
   }): Promise<LeakageReport>;
 }
 
@@ -870,7 +874,7 @@ export const RUNTIME_SERVICE_METHODS = Object.freeze({
   platonic: Object.freeze({ exportAnchors: true, transfer: true, exportCircuit: true, transferCircuit: true }),
   compiler: Object.freeze({ distill: true, backfill: true, divergence: true }),
   adapters: Object.freeze({ list: true, load: true, update: true, unload: true, audit: true, compare: true, collide: true, leakage: true }),
-  witness: Object.freeze({ seal: true, openAudit: true, verify: true, replay: true, sign: true, xray: true }),
+  witness: Object.freeze({ seal: true, openAudit: true, verify: true, replay: true, sign: true, xray: true, download: true, uploadAudit: true }),
   verify: Object.freeze({ envelope: true, nullTest: true, counterbalanced: true }),
   sessions: Object.freeze({
     health: true,

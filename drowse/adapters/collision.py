@@ -6,6 +6,7 @@ import math
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import replace
+from functools import partial
 from typing import Any, Literal, Protocol
 
 import torch
@@ -118,6 +119,61 @@ def _inputs(host: Host, texts: str | Sequence[str]) -> list[torch.Tensor]:
 def _forward(host: Host, ids: torch.Tensor, selection: Sequence[Mount]) -> torch.Tensor:
     with host.adapters.use(selection):
         return _logits(host, ids)
+
+
+def _base_inputs(host: Host, mount: Mount, inputs: list[torch.Tensor]) -> Iterator[tuple[Site, torch.Tensor]]:
+    chunks: dict[Site, list[torch.Tensor]] = {key: [] for key in mount.selected()}
+
+    def capture(key: Site, module: Any, args: Any, output: Any) -> None:
+        chunks[key].append(args[0].flatten(0, -2).detach().cpu().double())
+
+    with host.adapters.use([]), ExitStack() as hooks:
+        for key in chunks:
+            hooks.callback(mount.targets[key].register_forward_hook(partial(capture, key)).remove)
+        for ids in inputs:
+            host.adapters.model(input_ids=ids, use_cache=False)
+
+    for key, parts in chunks.items():
+        if not parts:
+            raise AdapterError(f"No projection inputs captured at L{key[0]}.{key[1]}")
+        rows = torch.cat(parts)
+        parts.clear()
+        if not rows.numel() or not torch.isfinite(rows).all():
+            raise AdapterError(f"Empty or non-finite projection inputs at L{key[0]}.{key[1]}")
+        yield key, rows
+
+
+@torch.inference_mode()
+def capture_adapter_subspace(
+    host: Host,
+    adapter_name: str,
+    protected_texts: str | Sequence[str],
+    *,
+    heldout_texts: str | Sequence[str] | None = None,
+    rank: int = 8,
+) -> tuple[dict[Site, torch.Tensor], dict[Site, torch.Tensor]]:
+    """Fit uncentered input directions per projection and optionally collect held-out base inputs."""
+    if type(rank) is not int or rank < 1:
+        raise AdapterError("rank must be a positive integer")
+    protected_inputs = _inputs(host, protected_texts)
+    heldout_inputs = _inputs(host, heldout_texts) if heldout_texts is not None else None
+    with host.verification_scope():
+        mount = host.adapters.get(adapter_name)
+        for key in mount.selected():
+            weight = getattr(mount.targets[key], "weight", None)
+            if not isinstance(weight, torch.Tensor) or not torch.is_floating_point(weight):
+                raise AdapterIncompatibleError(
+                    "Protected subspace capture requires floating PyTorch projections (unsupported on MLX)"
+                )
+        basis_v = {}
+        for key, rows in _base_inputs(host, mount, protected_inputs):
+            _, _, vh = torch.linalg.svd(rows, full_matrices=False)
+            k = min(rank, vh.shape[0], rows.shape[1])
+            if k < 1 or not torch.isfinite(vh[:k]).all():
+                raise AdapterError(f"Invalid protected basis at L{key[0]}.{key[1]}")
+            basis_v[key] = vh[:k].T.contiguous()
+        heldout_x = dict(_base_inputs(host, mount, heldout_inputs)) if heldout_inputs is not None else {}
+        return basis_v, heldout_x
 
 
 def _logits(host: Host, ids: torch.Tensor) -> torch.Tensor:

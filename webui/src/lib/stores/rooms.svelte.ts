@@ -60,6 +60,7 @@ export const ROOM_SECTIONS: Partial<Record<Room, readonly RoomSection[]>> = {
   ],
   model: [
     { value: "health", label: "Health", drawer: "health", does: "Check the model's health", keywords: "device dtype diagnostics" },
+    { value: "witness", label: "Witness", drawer: null, does: "Run Model X-Ray and verify or replay witness bundles", keywords: "witness xray verify replay audit bundle tamper gpu" },
     { value: "runtime", label: "Runtime", drawer: "local_runtime", does: "Model settings", keywords: "local device model storage gpu webgpu offline delete unload switch diagnostics" },
     { value: "access", label: "API access", drawer: "session_admin", does: "Set an API key", keywords: "auth api access key bearer" },
   ],
@@ -72,6 +73,7 @@ export function sectionShown(row: RoomSection): boolean {
   const client = getRuntimeClient();
   if (row.value === "compile") return !!client.compiler;
   if (row.value === "adapters") return !!client.adapters;
+  if (row.value === "witness") return !!client.witness;
   if (row.drawer === null) return row.value !== "units" || unitReadsAvailable(client);
   if (client.mode === "http" && row.drawer === "local_runtime") return false;
   if (client.mode !== "http" && (row.drawer === "health" || row.drawer === "session_admin")) return false;

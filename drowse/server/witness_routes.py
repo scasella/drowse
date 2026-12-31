@@ -1,14 +1,17 @@
 """Native witness actions. Callers never supply filesystem paths or executable programs."""
 
+import base64
+import binascii
 from dataclasses import asdict
 from typing import Literal, cast
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from pydantic import Field, FiniteFloat
 
 from drowse.base.paths import drowse_home
 from drowse.witness import replay_witness_bundle, verify_witness_bundle
 from drowse.witness.audit import AuditStore
+from drowse.witness.bundle import MAX_BYTES
 from drowse.witness.capture import capture_loom
 from drowse.witness.errors import AuditDenied, WitnessConflict, WitnessError
 from drowse.witness.xray import run_model_xray
@@ -55,6 +58,10 @@ class XRay(NativeRequest):
 class OpenAudit(NativeRequest):
     bundle_sha256: str | None = None
     workspace_revision: int | None = Field(None, ge=0)
+
+
+class UploadAudit(NativeRequest):
+    bundle_base64: str = Field(min_length=1)
 
 
 class Audit(NativeRequest):
@@ -109,6 +116,35 @@ def register_witness_routes(app: FastAPI) -> None:
             report = await run_in_thread(run_model_xray, session, **req.model_dump(exclude={"expected_revision"}))
             key = await run_in_thread(store.retain, report.evidence)
             return cast(ModelXRayJSON, dict(report.to_dict(), result_id=key))
+
+    @app.get(
+        "/drowse/v1/witness/bundles/{bundle_sha256}",
+        response_class=Response,
+        responses={200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}},
+    )
+    async def download(bundle_sha256: str) -> Response:
+        raw = await run_in_thread(store.read_bytes, bundle_sha256)
+        return Response(
+            content=raw,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{bundle_sha256}.drowse-witness.zip"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.post("/drowse/v1/witness/audit/upload")
+    async def upload_audit(req: UploadAudit) -> AuditTicketJSON:
+        if len(req.bundle_base64) > 4 * ((MAX_BYTES + 2) // 3):
+            raise WitnessError("Archive exceeds size limit")
+        try:
+            raw = base64.b64decode(req.bundle_base64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise WitnessError("Invalid base64 witness bundle") from exc
+        if len(raw) > MAX_BYTES:
+            raise WitnessError("Archive exceeds size limit")
+        ticket = await run_in_thread(store.open_uploaded, raw)
+        return cast(AuditTicketJSON, asdict(ticket))
 
     @app.post("/drowse/v1/witness/audit/open")
     async def open_audit(req: OpenAudit) -> AuditTicketJSON:

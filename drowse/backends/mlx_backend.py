@@ -20,6 +20,10 @@ from .program_exec import ArrayOps, ProgramExecutor
 from .protocol import BackendModelInfo, StepOutput, swap_delta_mb, swap_used
 
 
+MAX_FORWARD_TOKENS = 512
+_MIN_UNGUARDED_MLX_VERSION = "0.32.0"
+
+
 @dataclass(frozen=True)
 class MLXLoRA:
     layer: int
@@ -31,7 +35,7 @@ class MLXLoRA:
     excluded: tuple[int, ...] = ()
 
 
-class _Wrapper:
+class ModuleWrapper:
     def __init__(self, base: Any, apply: Any):
         self.base, self.apply = base, apply
 
@@ -40,6 +44,9 @@ class _Wrapper:
 
     def __call__(self, x: Any, *args: Any, **kwargs: Any) -> Any:
         return self.apply(x, self.base(x, *args, **kwargs))
+
+
+_Wrapper = ModuleWrapper
 
 
 def _rope_check(mx: Any, guarded: bool) -> bool:
@@ -135,16 +142,20 @@ class MLXBackend:
     def __init__(self, model_id: str, *, kv_policy: GTKVPolicy | None = None, trust_remote_code: bool | None = None):
         self.swap_start = swap_used()
         self.mx, lm, self.cache_module, flatten = mlx.dependencies()
-        self.guarded = Version(self.mx.__version__) < Version("0.32.0")
+        self.guarded = Version(self.mx.__version__) < Version(_MIN_UNGUARDED_MLX_VERSION)
         try:
             self.rope_ok = _rope_check(self.mx, self.guarded)
         except (TypeError, ValueError, RuntimeError) as exc:
-            raise BackendUnavailableError("MLX RoPE unavailable. Upgrade mlx to >=0.32.0") from exc
+            raise BackendUnavailableError(
+                f"MLX RoPE unavailable. Upgrade mlx to >={_MIN_UNGUARDED_MLX_VERSION}"
+            ) from exc
         if not self.rope_ok:
-            raise BackendUnavailableError("MLX RoPE batch row check failed. Upgrade mlx to >=0.32.0")
-        from drowse.model.fingerprint import _pinned_revision
+            raise BackendUnavailableError(
+                f"MLX RoPE batch row check failed. Upgrade mlx to >={_MIN_UNGUARDED_MLX_VERSION}"
+            )
+        from drowse.model.fingerprint import pinned_revision
 
-        self.revision = _pinned_revision(model_id)
+        self.revision = pinned_revision(model_id)
         if trust_remote_code is None:
             trust_remote_code = os.getenv("DROWSE_TRUST_REMOTE_CODE", "").lower() in {"true", "1", "yes", "on"}
         if type(trust_remote_code) is not bool:
@@ -234,6 +245,9 @@ class MLXBackend:
         return self.prefix_cache_snapshot(snapshot)
 
     def _overlay(self, stack: ExitStack, adapter: MLXLoRA, offset: int) -> None:
+        self.apply_adapter_overlay(stack, adapter, offset)
+
+    def apply_adapter_overlay(self, stack: ExitStack, adapter: MLXLoRA, offset: int) -> None:
         mx = self.mx
         if type(adapter.layer) is not int or not 0 <= adapter.layer < len(self.layers):
             raise BackendError("MLX LoRA layer outside decoder")
@@ -264,7 +278,7 @@ class MLXBackend:
             return (y + delta).astype(y.dtype)
 
         try:
-            setattr(parent, name, _Wrapper(base, add))
+            setattr(parent, name, ModuleWrapper(base, add))
         except AttributeError as exc:
             raise BackendError("MLX LoRA projection is read-only") from exc
         stack.callback(setattr, parent, name, base)
@@ -285,8 +299,11 @@ class MLXBackend:
             raise BackendError("logits_to_keep must be a nonnegative integer or None")
         mx = self.mx
         ids = mx.array(input_ids, dtype=mx.int32)
-        if ids.ndim != 2 or not 1 <= ids.shape[1] <= 512:
-            raise BackendError("Expected [batch, tokens] with 1–512 tokens per MLX forward")
+        if ids.ndim != 2 or not 1 <= ids.shape[1] <= MAX_FORWARD_TOKENS:
+            raise BackendError(f"Expected [batch, tokens] with 1–{MAX_FORWARD_TOKENS} tokens per MLX forward")
+        if any(type(i) is not int or not 0 <= i < len(self.layers) for i in capture_layers):
+            raise BackendError("Capture layer outside decoder")
+        capture_set = set(capture_layers)
         cache = self.new_cache() if kv_cache is None else kv_cache
         if cache.policy_digest != kv_policy_digest(self.kv_policy):
             raise BackendError("MLX cache policy mismatch")
@@ -296,7 +313,7 @@ class MLXBackend:
         captured: dict[int, Any] = {}
         with ExitStack() as stack:
             for adapter in adapters:
-                self._overlay(stack, adapter, cache.length)
+                self.apply_adapter_overlay(stack, adapter, cache.length)
             if self.guarded and ids.shape[0] > 1 and ids.shape[1] == 1:
                 for layer in self.layers:
                     attn = getattr(layer, "self_attn", None)
@@ -305,19 +322,19 @@ class MLXBackend:
 
                     stack.callback(setattr, attn, "rope", attn.rope)
                     attn.rope = partial(_row_rope, mx, attn.rope)
-            for i in set(capture_layers).union(executor.layers if executor else ()):
+            for i in capture_set.union(executor.layers if executor else ()):
                 if not 0 <= i < len(self.layers):
                     raise BackendError("Capture layer outside decoder")
 
                 def post(x: Any, h: Any, index: int = i) -> Any:
                     if executor:
                         h = executor.apply(index, h, frame)
-                    if index in capture_layers:
+                    if index in capture_set:
                         captured[index] = h
                     return h
 
                 stack.callback(self.layers.__setitem__, i, self.layers[i])
-                self.layers[i] = _Wrapper(self.layers[i], post)
+                self.layers[i] = ModuleWrapper(self.layers[i], post)
             logits = self.model(ids, cache=cache.layers)
             if logits_to_keep == 0:
                 logits = None

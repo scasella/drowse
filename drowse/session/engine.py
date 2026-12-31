@@ -1205,7 +1205,7 @@ class GenerationEngine:
                     step_callback=step_callback,
                     use_static_cache=use_static_cache,
                     forced_prefix=spec.forced_prefix,
-                    steering_active=bool(steering.hooks or steering.unit_hooks or uses_offsets),
+                    steering_active=steering.is_active,
                     want_perplexity=want_perplexity,
                     traits=session.chat_traits,
                     reflexes=reflexes,

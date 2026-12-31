@@ -5,15 +5,17 @@ from typing import Any, Literal, cast
 from fastapi import FastAPI
 from pydantic import Field, FiniteFloat, field_validator
 
+from drowse.base.alpha_grid import parse_alpha_list
 from drowse.base.integrity import NAME_REGEX
-from drowse.cli.alpha_grid import parse_alpha_list
+from drowse.base.paths import drowse_home
 from drowse.server.response_models import CrossedS4JSON, MultiFoilJSON, NullArenaJSON, StabilityEnvelopeJSON
 from drowse.server.runtime import NativeRequest, run_in_thread, session_lock
 from drowse.store.templates import resolve_template
 from drowse.verify import EnvelopeThresholds, evaluate_stability_envelope, run_null_arena
-from drowse.witness.capture import capture_counterbalanced, capture_envelope, capture_null_arena
 from drowse.verify.counterbalanced import evaluate_items, parse_items
 from drowse.verify.nulls import make_scorer
+from drowse.witness.audit import AuditStore
+from drowse.witness.capture import capture_counterbalanced, capture_envelope, capture_null_arena
 
 
 class Limits(NativeRequest):
@@ -72,6 +74,8 @@ class CounterbalancedRequest(TemplateRequest):
 
 def register_verify_routes(app: FastAPI) -> None:
     session = app.state.session
+    if not hasattr(app.state, "witness"):
+        app.state.witness = AuditStore(drowse_home() / "witness")
 
     async def response(result: Any, capture: bool) -> dict[str, Any]:
         if not capture:

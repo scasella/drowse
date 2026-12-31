@@ -24,7 +24,7 @@ def run_seal(args: argparse.Namespace) -> None:
     try:
         spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
         out = seal_witness_bundle(args.output, **spec)
-    except (TypeError, ValueError, KeyError) as exc:
+    except (json.JSONDecodeError, TypeError, KeyError) as exc:
         raise CliError(f"Invalid witness specification ({exc})") from exc
     print(out)
 

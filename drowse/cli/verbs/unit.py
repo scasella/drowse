@@ -11,7 +11,9 @@ import argparse
 from typing import Any
 
 from drowse.cli.context import CliError, emit_json, note, open_session, parse_layers, progress
-from drowse.cli.spec import FORCE, JSON, MODEL, MODEL_LOAD, MODEL_REQ, YES, Verb, arg, layers_arg, positive_int
+from drowse.cli.spec import (
+    FORCE, JSON, MODEL, MODEL_LOAD, MODEL_REQ, YES, Verb, arg, layers_arg, nonnegative_int, positive_int,
+)
 
 _CREDIT = "Labels by Claude Haiku 5.5"
 
@@ -356,7 +358,7 @@ GROUP = Verb(
             run=run_transfer_circuit,
             args=(arg("signature_json"), MODEL_REQ, MODEL_LOAD, JSON, arg("--contrasts", required=True),
                   arg("--n-null-circuits", type=positive_int, default=49),
-                  arg("--depth-tolerance", type=int, default=1), arg("--seed", type=int, default=0)),
+                  arg("--depth-tolerance", type=nonnegative_int, default=1), arg("--seed", type=int, default=0)),
         ),
         Verb(
             "read", "What one unit is about, from its weights",

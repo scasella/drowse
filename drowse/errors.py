@@ -201,7 +201,7 @@ class MemorySurgeryError(ValueError, DrowseError):
     """A state intervention is incompatible with this model, input or cache."""
 
     def user_message(self) -> tuple[int, str]:
-        return 422, str(self)
+        return 422, str(self) or self.__class__.__name__
 
 
 class UnsupportedBlockError(RuntimeError, DrowseError):

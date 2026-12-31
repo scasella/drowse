@@ -100,7 +100,7 @@ def register_substrate_routes(app: FastAPI) -> None:
         return SubstrateInfo(
             n_layers=model["num_layers"],
             hidden_dim=model["hidden_dim"],
-            passes=getattr(session.model.config, "num_loop_passes", 1),
+            passes=getattr(getattr(session.model, "config", None), "num_loop_passes", 1),
             dictionaries=["vocab", "pathway", "spectral"],
             model_vocab=session.backend.backend_name == "torch",
         )

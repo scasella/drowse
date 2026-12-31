@@ -17,14 +17,22 @@ def local_request(port: int, method: str, path: str, body: dict[str, Any] | None
     try:
         conn.request(method, path, json.dumps(body) if body else None, headers)
         response = conn.getresponse()
-        result = json.loads(response.read())
-        if response.status >= 400:
-            raise CliError(result.get("detail", response.reason), exit_code=exit_code_for(response.status))
-        return result
+        raw = response.read()
     except (OSError, HTTPException, ValueError) as exc:
         raise CliError(f"Cannot contact drowse serve on port {port}", exit_code=1) from exc
     finally:
         conn.close()
+
+    try:
+        result = json.loads(raw)
+    except ValueError as exc:
+        if response.status < 400:
+            raise CliError("Invalid JSON response from drowse serve", exit_code=1) from exc
+        result = {}
+    if response.status >= 400:
+        detail = result["detail"] if isinstance(result, dict) and "detail" in result else response.reason
+        raise CliError(detail, exit_code=exit_code_for(response.status))
+    return result
 
 
 LIVE = (arg("-P", "--port", type=bounded_int(1, 65535), default=8000, help="Local drowse serve port"), JSON)

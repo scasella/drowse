@@ -230,6 +230,7 @@ class _NativeDecoder:
     kv_policy: Any = None
     mx = SimpleNamespace(array=np.array, take=np.take, concatenate=np.concatenate, float32=np.float32,
                          allclose=np.allclose, eval=lambda *a: None)
+    apply_adapter_overlay = MLXBackend.apply_adapter_overlay
     _overlay = MLXBackend._overlay
 
     def __init__(self, normalized: bool, boundary: int, *, post_transpose: bool = False) -> None:

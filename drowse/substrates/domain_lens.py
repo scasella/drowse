@@ -70,6 +70,11 @@ class VocabDictionary(_Dictionary):
         from drowse.model.readout import LogitReadout
         from drowse.model.arch import text_config
 
+        try:
+            readout = LogitReadout(model)
+        except ValueError as exc:
+            raise SubstrateError(str(exc)) from exc
+
         class ModelVocab:
             @torch.inference_mode()
             def readout(self, h_transported: Any, top_k: int = 10) -> list[DomainEntry]:
@@ -78,10 +83,6 @@ class VocabDictionary(_Dictionary):
                 )
                 if x.numel() != text_config(model).hidden_size or type(top_k) is not int or top_k <= 0:
                     raise SubstrateError("Invalid hidden width or top_k")
-                try:
-                    readout = LogitReadout(model)
-                except ValueError as exc:
-                    raise SubstrateError(str(exc)) from exc
                 values, ids = read_r(x[None], None, readout, k=top_k)
                 if not torch.isfinite(values).all():
                     raise SubstrateError("Nonfinite vocabulary probabilities")

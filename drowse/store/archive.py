@@ -30,7 +30,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 
 from drowse.errors import RequestError
-from drowse.geometry.platonic import PortableAnchorBundle
+from drowse.geometry.platonic import ANCHOR_PROJECTIONS_MAX_BYTES, PortableAnchorBundle
 from drowse.base.atomic import fsync_directory
 from drowse.base.integrity import NAME_REGEX
 from drowse.store.manifold_folder import (
@@ -47,7 +47,7 @@ from drowse.store.templates import TemplateFolder, template_dir, template_lock
 DROWSE_ARCHIVE_FORMAT_VERSION = 1
 PORTABLE_ARCHIVE_VERSION = 2
 _ANCHORS = {"manifest": "anchors/manifest.json", "projections": "anchors/projections.safetensors"}
-_ANCHOR_LIMITS = {"manifest": 1024 * 1024, "projections": 249_999}
+_ANCHOR_LIMITS = {"manifest": 1024 * 1024, "projections": ANCHOR_PROJECTIONS_MAX_BYTES}
 DROWSE_ARCHIVE_MAX_ENTRIES = 4_096
 DROWSE_ARCHIVE_MAX_FILE_BYTES = 512 * 1024 * 1024
 DROWSE_ARCHIVE_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024

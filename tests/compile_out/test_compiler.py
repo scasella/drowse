@@ -16,6 +16,12 @@ from drowse.compile_out.errors import CompileError
 from tests.support.sessions import register_vectors
 
 
+@pytest.mark.parametrize("invalid", [{"labels": [True, 0, 1, 0]}, {"labels": [0, 1.0, 1, 0]}, {"seed": False}])
+def test_compiler_requires_integers(invalid: dict[str, Any]) -> None:
+    with pytest.raises(CompileError, match="binary label|integer seed"):
+        compile_probe_out(Mock(), "truth", ["a", "b", "c", "d"], **invalid)
+
+
 def test_compiler(monkeypatch: Any, tmp_path: Any):
     texts = [f"def f{i}(x):\n" + "    if x:\n        return 1\n" * (i % 4) + "    return 0" for i in range(100)]
     scores = [float(t.count("if x")) for t in texts]
@@ -221,7 +227,8 @@ def test_length_proxy_beats_external_labels_but_misses_teacher(monkeypatch: pyte
     coords = [{"L1.0": s} for s in scores]
     monkeypatch.setattr("drowse.compile_out.distill._teacher", lambda *_: (scores, coords, [1], 10.0))
     host: Any = SimpleNamespace(model_id="test")
-    report = compile_probe_out(host, "truth", texts, domain="code", labels=(lengths > 20).tolist(), max_weights=2)
+    labels = (lengths > 20).astype(int).tolist()
+    report = compile_probe_out(host, "truth", texts, domain="code", labels=labels, max_weights=2)
     rule = report.tier1
     assert set(rule.weights) == {"lines"}
     assert rule.heldout_auroc is not None and rule.heldout_auroc >= 0.95

@@ -269,6 +269,7 @@ def run(args: argparse.Namespace) -> None:
             exit_code=1,
         ) from None
     from drowse.server.security import is_loopback_host
+    from drowse.server.ws_stream import MAX_WS_MESSAGE_BYTES, WS_PING_INTERVAL_SECONDS, WS_PING_TIMEOUT_SECONDS
 
     api_key = args.api_key or os.environ.get("DROWSE_API_KEY")
     if not is_loopback_host(args.host) and not api_key:
@@ -278,8 +279,11 @@ def run(args: argparse.Namespace) -> None:
         if not is_loopback_host(args.host) or args.model or args.cors:
             raise CliError("A dashboard proxy needs a loopback host, no local model and same-origin clients")
         proxy = ModalProxy(args.remote, os.environ.get("DROWSE_REMOTE_API_KEY", ""))
-        uvicorn.run(proxy.create_app(api_key=api_key, web=not args.no_web), host=args.host, port=args.port,
-                    access_log=False)
+        uvicorn.run(
+            proxy.create_app(api_key=api_key, web=not args.no_web), host=args.host, port=args.port,
+            access_log=False, ws_max_size=MAX_WS_MESSAGE_BYTES,
+            ws_ping_interval=WS_PING_INTERVAL_SECONDS, ws_ping_timeout=WS_PING_TIMEOUT_SECONDS,
+        )
         return
     effective_config(args, yaml_vectors=True)
     if not args.model:
@@ -299,11 +303,6 @@ def run(args: argparse.Namespace) -> None:
             if args.steer else None
         )
         from drowse.server import create_app
-        from drowse.server.ws_stream import (
-            MAX_WS_MESSAGE_BYTES,
-            WS_PING_INTERVAL_SECONDS,
-            WS_PING_TIMEOUT_SECONDS,
-        )
 
         web = not args.no_web
         app = create_app(

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 import torch
 
-from drowse.errors import RequestError, WhitenerError
+from drowse.errors import ManifoldExistsError, RequestError, WhitenerError
 from drowse.fit.platonic import export_anchored_pack, transfer_pack
 from drowse.geometry.platonic import PortableAnchorBundle, extract_portable_anchors, transport_portable_pack
 from drowse.geometry.procrustes import AlignmentError
@@ -200,6 +200,10 @@ def test_two_sessions(tmp_path: Path) -> None:
     model = tiny_model(num_layers=2, hidden_size=48, model_id="test/target")
     with drowse_home(tmp_path / "fresh"), DrowseSession(model, byte_tokenizer(), probes=[]) as target:
         report = transfer_pack(target, path, n_nulls=9, save=True)
+        with pytest.raises(ManifoldExistsError):
+            transfer_pack(target, path, n_nulls=9, save=True)
+        replaced = transfer_pack(target, path, n_nulls=9, save=True, force=True)
+        assert replaced["saved_variant"] == report["saved_variant"]
         installed = transfer_pack(target, "local/mood", n_nulls=9)
         assert installed["reality_score"] == report["reality_score"]
         moved = target.registry.ensure_manifold_loaded(report["saved_variant"])

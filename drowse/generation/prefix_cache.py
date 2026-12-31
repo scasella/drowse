@@ -38,6 +38,7 @@ from typing import Any, NamedTuple
 
 import torch
 
+from drowse.errors import is_out_of_memory_error
 from drowse.memory.lineage import CacheLineageKey
 from drowse.model.chat import logits_keep_kwarg
 
@@ -372,7 +373,9 @@ class PrefixCache:
             if not entry.static or hasattr(past, "get_seq_length"):
                 with torch.inference_mode():
                     past = copy.deepcopy(past)
-        except Exception:
+        except Exception as exc:
+            if is_out_of_memory_error(exc):
+                raise
             _log.debug("Cannot fork prefix cache", exc_info=True)
             self.misses += 1
             return None

@@ -31,7 +31,7 @@ import torch
 import torch.nn as nn
 
 from drowse.base.exclusive import ExclusiveGuard
-from drowse.errors import SteeringCompositionError
+from drowse.errors import RequestError, SteeringCompositionError
 from drowse.generation.sampling import INHERIT_SYSTEM_PROMPT
 from drowse.loom.ops import (
     PromptAnchor,
@@ -458,6 +458,8 @@ class TokenReplayer:
         Keep only the requested turn, dropping all earlier prompt rows. Called
         inside forward() so the recorded steering and gate reads are active.
         """
+        if not selected:
+            raise RequestError("Select at least one layer for replay capture")
         window = ReplayWindow()
         blocks: dict[int, list[torch.Tensor]] = {layer: [] for layer in selected}
         terminal = max(selected)

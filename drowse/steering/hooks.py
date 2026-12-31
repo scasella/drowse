@@ -799,6 +799,10 @@ class SteeringManager:
     # -- the forward ---------------------------------------------------------
 
     @property
+    def is_active(self) -> bool:
+        return bool(self.hooks or self.unit_hooks or self.uses_compiled_offsets)
+
+    @property
     def frame(self) -> "tuple[int, ...] | list[int]":
         """Where each control fires in the coming forward (:data:`OFF`,
         :data:`EVERY_ROW`, :data:`LAST_ROW`)."""

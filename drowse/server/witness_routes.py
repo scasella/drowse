@@ -85,8 +85,9 @@ class Sign(Audit):
 
 def register_witness_routes(app: FastAPI) -> None:
     session = app.state.session
-    store = AuditStore(drowse_home() / "witness")
-    app.state.witness = store
+    if not hasattr(app.state, "witness"):
+        app.state.witness = AuditStore(drowse_home() / "witness")
+    store: AuditStore = app.state.witness
 
     def check(revision: int | None) -> None:
         if revision is not None and revision != session.tree.rev:

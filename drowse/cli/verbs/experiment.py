@@ -220,6 +220,7 @@ def run_backfill(args: argparse.Namespace) -> None:
     from drowse.loom.tree import LoomTree
     from drowse.reflex import backfill_probe_on_path
 
+    effective_config(args)
     tree = LoomTree.load(args.tree)
     with open_session(args) as session:
         session.restore_tree(tree.to_dict(include_tokens=True))
@@ -237,6 +238,7 @@ def run_reflex(args: argparse.Namespace) -> None:
     from drowse.reflex import ReflexSpec, generate_with_reflex
     from drowse.generation.sampling import SamplingConfig
 
+    effective_config(args, default_max_tokens=128)
     spec = ReflexSpec(args.reflex, probe=args.probe, threshold=args.threshold, k=args.branches,
                       patience=args.patience, action=args.action)
     with open_session(args) as session:
@@ -266,13 +268,13 @@ GROUP = Verb(
         XRAY,
         Verb("backfill", "Replay a probe on a saved Loom path", run=run_backfill,
              args=(MODEL, arg("selector"), arg("tree"), arg("--leaf"), arg("--max-nodes", type=positive_int, default=8),
-                   arg("-o", "--output", required=True), MODEL_LOAD, JSON)),
+                   arg("-o", "--output", required=True), MODEL_LOAD, JSON, CONFIG)),
         Verb("reflex", "Generate with a closed-loop control", run=run_reflex,
              args=(MODEL, arg("prompt"), arg("--reflex", choices=("anti_collapse", "branch_on_doubt", "verify_pause"),
                    default="anti_collapse"), arg("--probe"), arg("--threshold", type=float, default=0),
                    arg("--branches", type=positive_int, default=2), arg("--patience", type=positive_int, default=3),
                    arg("--action", choices=("stop", "pulse"), default="stop"), arg("--seed", type=int, default=0),
-                   arg(_MAX_TOKENS, type=positive_int, default=128), arg("-o", "--output"), MODEL_LOAD, JSON)),
+                   arg(_MAX_TOKENS, type=positive_int), arg("-o", "--output"), MODEL_LOAD, JSON, CONFIG)),
         Verb(
             "envelope", "Scan coherence limits for one steering selector", run=run_envelope,
             args=(

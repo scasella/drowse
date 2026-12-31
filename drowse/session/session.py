@@ -204,8 +204,10 @@ class DrowseSession:
         if backend == "mlx":
             from drowse.backends.mlx.session import MLXSessionModel
 
-            if compile or cuda_graphs or dtype or device not in ("auto", "mlx", "mps"):
+            if compile or compile_mode is not None or cuda_graphs or dtype or device not in ("auto", "mlx", "mps"):
                 raise BackendError("MLX uses checkpoint precision and Metal without torch compilation")
+            if on_progress is not None:
+                on_progress(f"Loading MLX checkpoint {model_id}")
             native = MLXBackend(model_id, kv_policy=kv_policy, trust_remote_code=trust_remote_code)
             if quantize and native.model_info().weight_format != f"mlx-{quantize}":
                 raise BackendError("Select an MLX checkpoint already quantized to the requested precision")
@@ -1224,12 +1226,14 @@ class DrowseSession:
 
     def anchor_rows(self, prompts: Sequence[str], layers: Sequence[int]) -> dict[int, torch.Tensor]:
         """Pool raw anchor texts at their last content token under verification_scope."""
-        from drowse.fit.capture import _encode_and_capture_all_batch
+        from drowse.fit.capture import _encode_and_capture_all_batch, capture_batch_limit
         from drowse.model.tokens import last_content_index
 
+        model = getattr(self.model, "_orig_mod", self.model)
+        batch_size = min(8, capture_batch_limit(self.model))
         chunks = []
-        for start in range(0, len(prompts), 8):
-            batch = prompts[start:start + 8]
+        for start in range(0, len(prompts), batch_size):
+            batch = prompts[start:start + batch_size]
             rendered = []
             for text in batch:
                 ids = self.tokenizer(text, return_tensors="pt")["input_ids"]
@@ -1237,7 +1241,7 @@ class DrowseSession:
                     raise RequestError("Anchor prompt has no tokens")
                 rendered.append((ids, last_content_index(ids[0].tolist(), self.tokenizer)))
             rows = _encode_and_capture_all_batch(
-                self.model, self.tokenizer, batch, [], self.layers, self.device,
+                model, self.tokenizer, batch, [], self.layers, self.device,
                 layer_indices=layers, rendered=rendered,
             )
             chunks.append({layer: value.cpu() for layer, value in rows.items()})
@@ -1468,7 +1472,7 @@ class DrowseSession:
     def compiler_monitor(self, selector: str) -> Iterator[Monitor]:
         """A private roster for a fitted teacher. Never author a missing selector."""
         busy = "cannot compile during another model operation"
-        with self._model_exclusive(busy, phase_msg=busy):
+        with self._model_exclusive(busy, phase_msg=busy), self.registry.temporary_loads():
             self._assert_base_model()
             manifold = self.monitor.manifolds.get(selector)
             if manifold is None:

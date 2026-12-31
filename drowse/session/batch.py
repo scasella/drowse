@@ -431,10 +431,7 @@ class FastBatchPath:
                 vocab=int(text_cfg.vocab_size),
                 eos_ids=sorted(eos_ids),
                 pad_id=pad_id,
-                steering_active=bool(
-                    self._steering.hooks or self._steering.unit_hooks
-                    or self._steering.uses_compiled_offsets
-                ),
+                steering_active=self._steering.is_active,
             )
             user_stop = BatchStopCriteria(self._gen_state)
             start = time.monotonic()

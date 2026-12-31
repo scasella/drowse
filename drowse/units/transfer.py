@@ -133,8 +133,9 @@ def _profiles(host: CircuitHost, probes: list[ContrastItem], units: Sequence[str
     refs = [_ref(name, runtime) for name in units]
     layers = sorted({ref.layer for ref in refs})
     stats = runtime.stats()
-    readout = get_unembedding(host.model)
-    projection = get_output_projection(host.model)
+    model = getattr(host.model, "_orig_mod", host.model)
+    readout = get_unembedding(model)
+    projection = get_output_projection(model)
     gain = runtime.anatomy().final_norm.gain(device=readout.device)
     contrasts = []
     for p in probes:
@@ -149,9 +150,12 @@ def _profiles(host: CircuitHost, probes: list[ContrastItem], units: Sequence[str
     covectors = torch.stack(contrasts).cpu()
     captured: dict[int, list[torch.Tensor]] = {i: [] for i in layers}
 
+    # Hooks stay installed across prompts, each with its own pooling index.
+    position = [0]
+
     def tap(layer: int):
         def collect(module: Any, args: tuple[torch.Tensor, ...]) -> None:
-            captured[layer].append(args[0][0, position].float().clone())
+            captured[layer].append(args[0][0, position[0]].float().clone())
 
         return collect
 
@@ -163,8 +167,8 @@ def _profiles(host: CircuitHost, probes: list[ContrastItem], units: Sequence[str
             ids = host.tokenizer(p.prompt, return_tensors="pt")["input_ids"]
             if not ids.shape[1]:
                 raise RequestError("Empty probe token sequence")
-            position = last_content_index(ids[0].tolist(), host.tokenizer)
-            host.model(input_ids=ids.to(host.device), use_cache=False)
+            position[0] = last_content_index(ids[0].tolist(), host.tokenizer)
+            model(input_ids=ids.to(host.device), use_cache=False)
     outputs = {}
     for layer in layers:
         lay = runtime.layer(layer)
@@ -255,7 +259,10 @@ def match_and_transfer_circuit(
     depth_tolerance: int = 1,
 ) -> CircuitTransferReport:
     """Match on the original probes only. Freeze predictions before target scoring."""
-    if n_null_circuits < 1 or depth_tolerance < 0:
+    if (
+        type(n_null_circuits) is not int or n_null_circuits < 1
+        or type(depth_tolerance) is not int or depth_tolerance < 0
+    ):
         raise RequestError("Use a positive null count and nonnegative depth tolerance")
     items = _items(contrast_items)
     probes = _items(signature.probe_prompts)

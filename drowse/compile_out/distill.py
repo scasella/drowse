@@ -8,21 +8,35 @@ import json
 import math
 import random
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
+from functools import partial
 from statistics import median
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal, Protocol
 
 import numpy as np
 import torch
 
 from drowse.loom.replay import capture_pooled, ReplaySegment
 from drowse.model.tokens import last_content_index
+from drowse.readout.monitor import Monitor
 from .errors import CompileError
 from .features import features, linear
 
-if TYPE_CHECKING:
-    from drowse.session.session import DrowseSession
+
+class CompilerHost(Protocol):
+    @property
+    def model_id(self) -> str: ...
+    @property
+    def model(self) -> torch.nn.Module: ...
+    @property
+    def layers(self) -> torch.nn.ModuleList: ...
+    @property
+    def tokenizer(self) -> Any: ...
+    @property
+    def device(self) -> torch.device: ...
+    def compiler_monitor(self, selector: str) -> AbstractContextManager[Monitor]: ...
 
 
 @dataclass(frozen=True)
@@ -135,7 +149,7 @@ def _select_layers(
 
 @torch.inference_mode()
 def _teacher(
-    host: DrowseSession, selector: str, texts: Sequence[str],
+    host: CompilerHost, selector: str, texts: Sequence[str],
     layer_band: LayerBand = "all", layers: Sequence[int] | None = None,
 ) -> tuple[list[float], list[dict[str, float]], list[int], float]:
     scores: list[float] = []
@@ -241,8 +255,83 @@ def _valid_document(text: object) -> bool:
     return isinstance(text, str) and bool(text.strip())
 
 
+def _evaluate_rule(
+    row: Callable[[int], dict[str, float]],
+    *,
+    train: list[int],
+    test: list[int],
+    y: np.ndarray,
+    binary: np.ndarray,
+    teacher_split: np.ndarray,
+    max_weights: int,
+    teacher_us: float,
+) -> Rule:
+    actual = y[test]
+    varying = bool(np.ptp(actual) > 0)
+    bias, weights = _fit([row(i) for i in train], y[train], max_weights)
+    if not math.isfinite(bias) or not all(map(math.isfinite, weights.values())):
+        raise CompileError("Non-finite fitted rule")
+    start = time.perf_counter_ns()
+    predictions = [linear(row(i), bias, weights) for i in test]
+    elapsed = max(1, time.perf_counter_ns() - start) / 1000 / len(test)
+    pred = np.asarray(predictions)
+    finite_pred = bool(np.all(np.isfinite(pred)))
+    auc = _auc(pred, binary)
+    agreement_auc = _auc(pred, teacher_split) if binary is not teacher_split else auc
+    if agreement_auc is None and varying and finite_pred:
+        # Evaluation only. A small holdout may lie entirely on one side
+        # of the training median. Leave the label AUROC unchanged.
+        med = float(np.median(actual))
+        agreement_auc = _auc(pred, actual > med)
+        if agreement_auc is None:  # Ties put the median at the maximum.
+            agreement_auc = _auc(pred, actual >= med)
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        denom = np.sum((actual - actual.mean()) ** 2) if varying and finite_pred else 0
+        r2 = float(1 - np.sum((actual - pred) ** 2) / denom) if denom else None
+        rho = (
+            float(np.corrcoef(_ranks(actual), _ranks(pred))[0, 1])
+            if varying and finite_pred and np.ptp(pred) else None
+        )
+    return Rule(
+        bias=bias,
+        weights=weights,
+        heldout_r2=r2 if r2 is not None and math.isfinite(r2) else None,
+        heldout_spearman=rho if rho is not None and math.isfinite(rho) else None,
+        heldout_teacher_auroc=agreement_auc,
+        heldout_auroc=auc,
+        microseconds_per_doc=elapsed,
+        speedup_vs_teacher=teacher_us / elapsed,
+    )
+
+
+def _decide_saturation(
+    tier1: Rule, teacher_auc: float | None, fidelity_threshold: float,
+) -> tuple[str, float | None, bool, str]:
+    r2, rho, t_auc = tier1.heldout_r2, tier1.heldout_spearman, tier1.heldout_teacher_auroc
+    teacher_agreement = min(r2, rho, t_auc) if r2 is not None and rho is not None and t_auc is not None else None
+    metric, fidelity = "Teacher agreement", teacher_agreement
+    boundary = f"heldout_r2={r2}, heldout_spearman={rho}, heldout_teacher_auroc={t_auc}. "
+    if teacher_auc is not None:
+        metric = "Min(excess AUROC retention, teacher agreement)"
+        auc = tier1.heldout_auroc
+        auroc_fidelity = (auc - 0.5) / (teacher_auc - 0.5) if teacher_auc > 0.5 and auc is not None else None
+        fidelity = (
+            min(auroc_fidelity, teacher_agreement)
+            if auroc_fidelity is not None and teacher_agreement is not None else None
+        )
+        boundary = f"auroc_fidelity={auroc_fidelity}, " + boundary
+        if teacher_auc <= 0.5:
+            boundary += f"Teacher AUROC ({teacher_auc}) must exceed chance (0.5). "
+    saturated = fidelity is None or fidelity < fidelity_threshold
+    if saturated:
+        boundary += f"Each required metric must reach {fidelity_threshold}. Keep the encoder and inspect Tier 2."
+    else:
+        boundary += "Threshold met on this holdout only. Validate on new sources before deployment."
+    return metric, fidelity, saturated, boundary
+
+
 def compile_probe_out(
-    host: DrowseSession,
+    host: CompilerHost,
     selector: str,
     texts: Sequence[str],
     *,
@@ -261,7 +350,11 @@ def compile_probe_out(
         raise CompileError("Supply at least four nonempty documents")
     if not 0 < holdout_frac < 1 or not 0 <= fidelity_threshold <= 1 or type(max_weights) is not int or max_weights < 1:
         raise CompileError("Invalid holdout fraction, fidelity threshold or weight budget")
-    if labels is not None and (len(labels) != len(texts) or any(v not in (0, 1) for v in labels)):
+    if type(seed) is not int:
+        raise CompileError("Supply an integer seed")
+    if labels is not None and (
+        len(labels) != len(texts) or any(type(v) is not int or v not in (0, 1) for v in labels)
+    ):
         raise CompileError("Supply one binary label per document")
     indices = list(range(len(texts)))
     random.Random(seed).shuffle(indices)
@@ -277,68 +370,15 @@ def compile_probe_out(
     teacher_split = actual > median(y[train])
     binary = np.asarray(labels, dtype=bool)[test] if labels is not None else teacher_split
     teacher_auc = _auc(actual, binary)
-    varying = bool(np.ptp(actual) > 0)
-
-    def distill(surface: bool) -> Rule:
-        def row(i: int) -> dict[str, float]:
-            return features(texts[i], domain) if surface else coords[i]
-
-        bias, weights = _fit([row(i) for i in train], y[train], max_weights)
-        if not math.isfinite(bias) or not all(map(math.isfinite, weights.values())):
-            raise CompileError("Non-finite fitted rule")
-        start = time.perf_counter_ns()
-        predictions = [linear(row(i), bias, weights) for i in test]
-        elapsed = max(1, time.perf_counter_ns() - start) / 1000 / len(test)
-        pred = np.asarray(predictions)
-        finite_pred = bool(np.all(np.isfinite(pred)))
-        auc = _auc(pred, binary)
-        agreement_auc = _auc(pred, teacher_split) if labels is not None else auc
-        if agreement_auc is None and varying and finite_pred:
-            # Evaluation only. A small holdout may lie entirely on one side
-            # of the training median. Leave the label AUROC unchanged.
-            med = float(np.median(actual))
-            agreement_auc = _auc(pred, actual > med)
-            if agreement_auc is None:  # Ties put the median at the maximum.
-                agreement_auc = _auc(pred, actual >= med)
-        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            denom = np.sum((actual - actual.mean()) ** 2) if varying and finite_pred else 0
-            r2 = float(1 - np.sum((actual - pred) ** 2) / denom) if denom else None
-            rho = (
-                float(np.corrcoef(_ranks(actual), _ranks(pred))[0, 1])
-                if varying and finite_pred and np.ptp(pred) else None
-            )
-        return Rule(
-            bias=bias,
-            weights=weights,
-            heldout_r2=r2 if r2 is not None and math.isfinite(r2) else None,
-            heldout_spearman=rho if rho is not None and math.isfinite(rho) else None,
-            heldout_teacher_auroc=agreement_auc,
-            heldout_auroc=auc,
-            microseconds_per_doc=elapsed,
-            speedup_vs_teacher=teacher_us / elapsed,
-        )
-
-    tier1, tier2 = distill(True), distill(False)
-    r2, rho, t_auc = tier1.heldout_r2, tier1.heldout_spearman, tier1.heldout_teacher_auroc
-    teacher_agreement = min(r2, rho, t_auc) if r2 is not None and rho is not None and t_auc is not None else None
-    metric, fidelity = "Teacher agreement", teacher_agreement
-    boundary = f"heldout_r2={r2}, heldout_spearman={rho}, heldout_teacher_auroc={t_auc}. "
-    if labels is not None and teacher_auc is not None:
-        metric = "Min(excess AUROC retention, teacher agreement)"
-        auc = tier1.heldout_auroc
-        auroc_fidelity = (auc - 0.5) / (teacher_auc - 0.5) if teacher_auc > 0.5 and auc is not None else None
-        fidelity = (
-            min(auroc_fidelity, teacher_agreement)
-            if auroc_fidelity is not None and teacher_agreement is not None else None
-        )
-        boundary = f"auroc_fidelity={auroc_fidelity}, " + boundary
-        if teacher_auc <= 0.5:
-            boundary += f"Teacher AUROC ({teacher_auc}) must exceed chance (0.5). "
-    saturated = fidelity is None or fidelity < fidelity_threshold
-    if saturated:
-        boundary += f"Each required metric must reach {fidelity_threshold}. Keep the encoder and inspect Tier 2."
-    else:
-        boundary += "Threshold met on this holdout only. Validate on new sources before deployment."
+    evaluate = partial(
+        _evaluate_rule, train=train, test=test, y=y, binary=binary, teacher_split=teacher_split,
+        max_weights=max_weights, teacher_us=teacher_us,
+    )
+    tier1 = evaluate(lambda i: features(texts[i], domain))
+    tier2 = evaluate(coords.__getitem__)
+    metric, fidelity, saturated, boundary = _decide_saturation(
+        tier1, teacher_auc if labels is not None else None, fidelity_threshold,
+    )
     return CompileReport(
         host.model_id,
         selector,

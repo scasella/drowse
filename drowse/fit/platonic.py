@@ -50,6 +50,7 @@ def transfer_pack(
     n_nulls: int = 99,
     seed: int = 0,
     save: bool = False,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Paths are supplied by the CLI only. An HTTP name always uses the selector index."""
     with staging_area() as area:
@@ -82,6 +83,7 @@ def transfer_pack(
                 transfer_manifold(
                     folder,
                     source_folder=source_folder,
+                    force=force,
                     from_model=anchors.source_model_id,
                     to_model=host.model_id,
                     alignment=report,

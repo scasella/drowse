@@ -18,6 +18,15 @@ from drowse.geometry.procrustes import AlignmentError
 from drowse.geometry.whitener import LayerWhitener
 
 
+ANCHOR_PROJECTIONS_MAX_BYTES = 249_999
+ANCHOR_PROJECTIONS_BUDGET_BYTES = 249_000  # Leave headroom for safetensors metadata.
+MIN_DIRECTION_NULLS_FOR_05 = 19
+_DIRECTION_MAX_P = 0.05
+_UNIVERSAL_MAX_P = 0.01
+_UNIVERSAL_MIN_SCORE = 0.5
+_PARTIAL_MAX_P = 0.05
+
+
 class AnchorHost(Protocol):
     @property
     def model_id(self) -> str: ...
@@ -183,6 +192,36 @@ def _neutral_frame(metric: LayerWhitener, layer: int) -> Tensor:
     return (axes[:, keep].T @ z.double()) / eig[keep].sqrt()[:, None]
 
 
+def _select_anchor_layers(
+    manifold: Manifold, prompt_count: int, n_direction_nulls: int,
+) -> tuple[list[int], int]:
+    # Budget room for safetensors headers. Prefer layers carrying the most share.
+    remaining, header = ANCHOR_PROJECTIONS_BUDGET_BYTES, 128
+    selected = []
+    per_draw = 0
+    capacities = []
+    for layer in sorted(manifold.layer_indices, key=manifold.mahalanobis_share.__getitem__, reverse=True):
+        size = 4 * prompt_count * manifold.layers[layer].basis.shape[0]
+        if header + size <= remaining:
+            selected.append(layer)
+            remaining -= header + size
+            per_draw += size
+            # One additional tensor header per layer for all its controls.
+            capacities.append(max(0, (remaining - header * len(selected)) // per_draw))
+    if not selected:
+        raise AlignmentError("Anchor projections exceed 250 KB. Use fewer prompts.")
+    # A one-sided p <= 0.05 needs at least 19 controls. Keep the longest
+    # share-ranked prefix supporting that resolution, then fill spare space.
+    # If even the top layer cannot fit, retain all selected real layers.
+    target_min = min(n_direction_nulls, MIN_DIRECTION_NULLS_FOR_05)
+    if capacities[-1] < target_min <= capacities[0]:
+        while capacities[-1] < target_min:
+            selected.pop()
+            capacities.pop()
+    draws = min(n_direction_nulls, capacities[-1])
+    return sorted(selected), draws
+
+
 def extract_portable_anchors(
     host: SourceHost,
     manifold_key: str,
@@ -209,37 +248,14 @@ def extract_portable_anchors(
         _check_prompts(prompts)
         if rank >= len(prompts) - max(4, len(prompts) // 4):
             raise AlignmentError(f"Provide more anchor prompts to fit rank {rank} with a holdout")
-        # Budget room for safetensors headers. Prefer layers carrying the most share.
-        remaining, header = 249_000, 128
-        selected = []
-        per_draw = 0
-        capacities = []
-        for layer in sorted(layers, key=manifold.mahalanobis_share.__getitem__, reverse=True):
-            size = 4 * len(prompts) * manifold.layers[layer].basis.shape[0]
-            if header + size <= remaining:
-                selected.append(layer)
-                remaining -= header + size
-                per_draw += size
-                # One additional tensor header per layer for all its controls.
-                capacities.append(max(0, (remaining - header * len(selected)) // per_draw))
-        if not selected:
-            raise AlignmentError("Anchor projections exceed 250 KB. Use fewer prompts.")
-        # A one-sided p <= 0.05 needs at least 19 controls. Keep the longest
-        # share-ranked prefix supporting that resolution, then fill spare space.
-        # If even the top layer cannot fit, retain all selected real layers.
-        target_min = min(n_direction_nulls, 19)
-        if capacities[-1] < target_min <= capacities[0]:
-            while capacities[-1] < target_min:
-                selected.pop()
-                capacities.pop()
-        draws = min(n_direction_nulls, capacities[-1])
+        selected, draws = _select_anchor_layers(manifold, len(prompts), n_direction_nulls)
         rng = torch.Generator().manual_seed(null_seed)
         controls: dict[int, Tensor] = {}
-        rows = host.anchor_rows(prompts, sorted(selected))
+        rows = host.anchor_rows(prompts, selected)
         means = metric.layer_means
         projections = {}
         spectra = {}
-        for layer in sorted(selected):
+        for layer in selected:
             sub = manifold.layers[layer]
             activations = rows[layer].cpu().float()
             if activations.ndim != 2 or activations.shape[1] != means[layer].numel():
@@ -354,6 +370,20 @@ def _correlation(a: Tensor, b: Tensor) -> float:
     return score
 
 
+def _score_direction_nulls(
+    controls: dict[int, list[tuple[Tensor, Tensor]]], score: float,
+) -> tuple[list[float], float, float]:
+    if not controls:
+        raise AlignmentError("All source direction controls collapsed during training")
+    direction_scores = []
+    for pairs in controls.values():
+        source, target = zip(*pairs)
+        direction_scores.append(_correlation(_standardize(torch.cat(source, 1)), _standardize(torch.cat(target, 1))))
+    direction_p = (1 + sum(v >= score for v in direction_scores)) / (1 + len(direction_scores))
+    excess = score - sum(direction_scores) / len(direction_scores)
+    return direction_scores, direction_p, excess
+
+
 def transport_portable_pack(
     target_host: AnchorHost,
     anchor_bundle: PortableAnchorBundle,
@@ -424,18 +454,12 @@ def transport_portable_pack(
     direction_p = excess = None
     passes_direction_test = True
     if bundle.n_direction_nulls:
-        if not controls:
-            raise AlignmentError("All source direction controls collapsed during training")
-        for pairs in controls.values():
-            source, target = zip(*pairs)
-            direction_scores.append(_correlation(_standardize(torch.cat(source, 1)), _standardize(torch.cat(target, 1))))
-        direction_p = (1 + sum(v >= score for v in direction_scores)) / (1 + len(direction_scores))
-        excess = score - sum(direction_scores) / len(direction_scores)
-        passes_direction_test = direction_p <= 0.05 and excess > 0
+        direction_scores, direction_p, excess = _score_direction_nulls(controls, score)
+        passes_direction_test = direction_p <= _DIRECTION_MAX_P and excess > 0
     verdict = "MODEL_SPECIFIC_QUIRK"
-    if passes_direction_test and p <= 0.01 and score >= 0.5:
+    if passes_direction_test and p <= _UNIVERSAL_MAX_P and score >= _UNIVERSAL_MIN_SCORE:
         verdict = "UNIVERSAL_CONCEPT"
-    elif passes_direction_test and p <= 0.05 and score > 0:
+    elif passes_direction_test and p <= _PARTIAL_MAX_P and score > 0:
         verdict = "PARTIAL_TRANSFER"
     return PlatonicTransferReport(
         bundle.source_model_id,

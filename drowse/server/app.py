@@ -9,6 +9,7 @@ import time
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from drowse.base.paths import drowse_home
 from drowse.server.adapter_routes import register_adapter_routes
 from drowse.server.compat.ollama import register_ollama_routes
 from drowse.server.compat.openai import register_openai_routes
@@ -32,6 +33,7 @@ from drowse.server.witness_routes import register_witness_routes
 from drowse.server.ws_stream import register_ws_stream
 from drowse.session.session import DrowseSession
 from drowse.steering.terms import Steering
+from drowse.witness.audit import AuditStore
 
 
 def create_app(
@@ -56,6 +58,7 @@ def create_app(
         raise ValueError("max_request_bytes must be a positive integer")
     app = FastAPI(title="drowse", description="OpenAI- and Ollama-compatible API with activation steering")
     app.state.session = session
+    app.state.witness = AuditStore(drowse_home() / "witness")
     app.state.session_lock = asyncio.Lock()
     app.state.default_steering = default_steering
     app.state.created_ts = int(time.time())

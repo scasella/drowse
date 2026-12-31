@@ -17,6 +17,8 @@ import torch
 from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
 
+from drowse.adapters.loader import Adapter, Factors
+from drowse.adapters.runtime import Mount
 from drowse.backends import BackendError, BackendUnavailableError, MLXBackend, ModelBackend, mlx
 from drowse.backends.gtkv import GTKVPolicy, PackedKV, pack_kv_gt4, unpack_kv_gt4
 from drowse.backends.gtvq4d_spec import BROWSER_BUDGET_BYTES, validate_manifest
@@ -120,6 +122,30 @@ def test_torch_backend(tiny_session: Any) -> None:
     snap = backend.prefix_cache_snapshot(step.kv_cache)
     backend.forward_step([[1]], kv_cache=step.kv_cache)
     assert backend.prefix_cache_restore(step.kv_cache, snap).get_seq_length() == 2
+
+
+def test_torch_capture_bounds(tiny_session: Any) -> None:
+    for layer in (-1, len(tiny_session.layers), True):
+        with pytest.raises(BackendError, match="Capture layer") as error:
+            tiny_session.backend.forward_step([[1]], capture_layers=(layer,))
+        assert error.value.user_message()[0] == 422
+
+
+def test_torch_legacy_cache_positions(tiny_session: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    projection = torch.nn.Identity()
+    cache = ((torch.zeros(1, 1, 2, 1), torch.zeros(1, 1, 2, 1)),)
+
+    def forward(input_ids: torch.Tensor, **kwargs: Any) -> Any:
+        return SimpleNamespace(logits=projection(input_ids.float().unsqueeze(-1)), past_key_values=cache)
+
+    monkeypatch.setattr(tiny_session.model, "forward", forward)
+    key = (0, "q_proj")
+    pair = Factors(torch.ones(1, 1), torch.ones(1, 1), 1.0)
+    adapter = Adapter("test", "hash", "test", {key: pair}, {key: "q_proj"})
+    for positions, expected in [((), [1, 2]), ((2,), [2, 2]), (None, [2, 4])]:
+        mount = Mount(adapter, {key: projection}, positions=positions)
+        step = tiny_session.backend.forward_step([[1, 2]], kv_cache=cache, adapters=[mount])
+        assert step.logits.flatten().tolist() == expected
 
 
 class _Cache:
@@ -366,7 +392,9 @@ def test_mlx_pooled_replay(mlx_decoder: _Decoder, tmp_path: Any, monkeypatch: py
         with pytest.raises(BackendError):
             model.capture_pooled(bad_ids, pool_index=pool, layer_indices=wanted)
 
+    assert not model.steering.is_active
     model.steering.install(_plan("loop"), layers, torch.device("cpu"), torch.float32)
+    assert model.steering.is_active and not model.steering.hooks
     assert model.capture_pooled(ids, layer_indices=[0], pool_index=532) is None
     forward.reset_mock()
     steered = replay(532)
@@ -374,6 +402,8 @@ def test_mlx_pooled_replay(mlx_decoder: _Decoder, tmp_path: Any, monkeypatch: py
     assert not torch.equal(steered[0], actual[0])
     for i, row in replay(532, model.steering).items():
         assert torch.equal(steered[i], row)
+    model.steering.clear_all()
+    assert not model.steering.is_active
 
 
 @pytest.mark.parametrize("policy", [None, GTKVPolicy()])
@@ -401,7 +431,9 @@ def test_mlx_parity(mlx_decoder: _Decoder, monkeypatch: pytest.MonkeyPatch, tmp_
         token_ids(SimpleNamespace(model=object()), [1])
 
 
-def test_mlx_on_cpu(mlx_decoder: _Decoder, tmp_path: Any) -> None:
+def test_mlx_on_cpu(mlx_decoder: _Decoder, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from drowse.session import engine
+
     decoder = mlx_decoder
     backend = MLXBackend(str(tmp_path))
     assert isinstance(backend, ModelBackend)
@@ -425,8 +457,11 @@ def test_mlx_on_cpu(mlx_decoder: _Decoder, tmp_path: Any) -> None:
     with pytest.raises(BackendError, match="policy mismatch"):
         backend.prefix_cache_restore(None, snapshot)
     assert all(type(block) is _Block for block in decoder.layers)
+    decode = Mock(wraps=engine.generate_steered)
+    monkeypatch.setattr(engine, "generate_steered", decode)
     with DrowseSession.from_pretrained(str(tmp_path), backend="mlx", probes=[], max_tokens=2) as s:
         result = s.generate("hello", stateless=True)
+        assert decode.call_args.kwargs["steering_active"] is False
         assert result is not None
         assert s.backend.backend_name == "mlx"
         from tests.support.sessions import register_vectors
@@ -444,6 +479,7 @@ def test_mlx_on_cpu(mlx_decoder: _Decoder, tmp_path: Any) -> None:
         register_vectors(s, "mlxtest")
         with s.steering("0.5 mlxtest"):
             assert s.generate("hello", stateless=True) is not None
+            assert decode.call_args.kwargs["steering_active"] is True
 
 
 @pytest.mark.mlx
@@ -511,11 +547,31 @@ def test_modal_proxy_aborted_stream(abort_at: str) -> None:
             if message["type"] == abort_at:
                 raise OSError("disconnected")
 
-        with pytest.raises(ClientDisconnect):
-            await app(scope, incoming.get, send)
+        async with app.router.lifespan_context(app):
+            with pytest.raises(ClientDisconnect):
+                await app(scope, incoming.get, send)
+            assert closed == ["body"]
         assert closed == ["body", "client"]
 
     asyncio.run(scenario())
+
+
+def test_modal_proxy_socket_failure(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    async def frames() -> AsyncIterator[str]:
+        yield "frame"
+        raise RuntimeError("upstream failed")
+
+    upstream = AsyncMock()
+    upstream.__aiter__.side_effect = frames
+    connection = AsyncMock()
+    connection.__aenter__.return_value = upstream
+    monkeypatch.setattr("drowse.backends.modal_proxy.FixedOrigin", Mock(return_value=connection))
+    app = ModalProxy("https://proxy.modal.run", "key").create_app(web=False)
+    with TestClient(app, base_url="http://localhost") as client:
+        with client.websocket_connect("/drowse/v1/sessions/default/stream") as ws:
+            assert ws.receive_text() == "frame"
+            assert ws.receive()["code"] == 1011
+    assert "RuntimeError" in caplog.text
 
 
 def test_modal_proxy_socket_disconnect(monkeypatch: pytest.MonkeyPatch) -> None:

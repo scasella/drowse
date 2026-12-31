@@ -54,7 +54,7 @@ class GenerationConfig:
     thinking: bool | None = None
 
 
-def _sampler_candidates(
+def sampler_candidates(
     logits: torch.Tensor,
     config: GenerationConfig,
     topk_k: int,
@@ -91,6 +91,9 @@ def _sampler_candidates(
     probs.div_(probs.sum(dim=-1, keepdim=True))
 
     return top_idx[0].to(dtype=torch.long), probs[0].to(dtype=torch.float32)
+
+
+_sampler_candidates = sampler_candidates
 
 
 def _effective_topk(config: GenerationConfig, vocab: int) -> int:

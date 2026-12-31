@@ -1,16 +1,34 @@
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from drowse.cli.main import main, parse_args
 from drowse.geometry.manifold import Manifold
+from drowse.server.verify_routes import register_verify_routes
 from drowse.verify import NullArenaError, evaluate_stability_envelope
 from tests.support.server import mock_session
 from tests.support.sessions import register_vectors
 
 BASE = "/drowse/v1/verify/"
+
+
+def test_capture_without_witness_routes(tiny_session: Any, isolated_home: Path) -> None:
+    register_vectors(tiny_session, "signal")
+    app = FastAPI()
+    app.state.session = tiny_session
+    app.state.session_lock = asyncio.Lock()
+    register_verify_routes(app)
+    with TestClient(app) as client:
+        response = client.post(BASE + "envelope", json={
+            "selector": "signal", "alphas": "0.1", "prompts": ["Hi"], "max_tokens": 2, "capture": True,
+        })
+    assert response.status_code == 200, response.text
+    assert app.state.witness.result(response.json()["result_id"]) is not None
 
 
 @pytest.mark.parametrize("path", ["envelope", "null-test"])

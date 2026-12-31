@@ -1198,10 +1198,12 @@ class LoomTree:
         with self._lock:
             if rev != self.rev:
                 raise InvalidNodeOperationError("Loom changed during replay. Retry backfill.")
-            for nid, (rows, thinking, _, _) in updates.items():
+            for nid, (rows, thinking, _, aggregate) in updates.items():
                 self._refuse_if_reserved(nid, "backfill")
                 _check_row_measurements(rows)
                 _check_row_measurements(thinking)
+                if aggregate is not None:
+                    _check_aggregate_measurements(aggregate)
             for nid, update in updates.items():
                 node = self.get(nid)
                 node.tokens, node.thinking_tokens, node.aggregate_readings, node.aggregate_measurements = update

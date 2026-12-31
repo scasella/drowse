@@ -61,6 +61,8 @@ class TorchBackend:
         capture_layers: Sequence[int] = (),
         adapters: Sequence[Mount] = (),
     ) -> StepOutput:
+        if any(type(i) is not int or not 0 <= i < len(self.layers) for i in capture_layers):
+            raise BackendError("Capture layer outside decoder")
         captured: dict[int, Any] = {}
         if kv_cache is None:
             self.manager.reset()
@@ -70,8 +72,11 @@ class TorchBackend:
                 if mount.enabled:
                     for key, factors in mount.selected().items():
                         hook = LoRAHook(factors, mount)
-                        if kv_cache is not None and (mount.positions or mount.excluded):
-                            hook.offset = kv_cache.get_seq_length()
+                        if kv_cache is not None and (mount.positions is not None or mount.excluded):
+                            hook.offset = (
+                                kv_cache.get_seq_length() if hasattr(kv_cache, "get_seq_length")
+                                else kv_cache[0][0].shape[-2]
+                            )
                         stack.callback(mount.targets[key].register_forward_hook(hook).remove)
             for i in capture_layers:
 

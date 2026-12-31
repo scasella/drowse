@@ -21,9 +21,7 @@ from drowse.adapters.runtime import AdapterManager, Mount
 from drowse.model.fingerprint import model_source_fingerprint
 from drowse.steering.hooks import LAST_ROW, OFF, SteeringManager, SteeringPlan
 from ..errors import BackendError
-from ..mlx_backend import MLXBackend, MLXCache, MLXLoRA
-
-_CHUNK_TOKENS = 512
+from ..mlx_backend import MAX_FORWARD_TOKENS, MLXBackend, MLXCache, MLXLoRA
 
 
 class MLXSteering(SteeringManager):
@@ -46,6 +44,10 @@ class MLXSteering(SteeringManager):
         super().reset()
         if self.backend.executor:
             self.backend.executor.reset()
+
+    @property
+    def is_active(self) -> bool:
+        return self.plan is not None
 
     def all_fast_path(self) -> bool:
         return self.plan is None
@@ -147,9 +149,9 @@ class MLXSessionModel(nn.Module):
         mx = self.backend.mx
         cache = None
         pooled: dict[int, torch.Tensor] = {}
-        for start in range(0, pool_index + 1, _CHUNK_TOKENS):
+        for start in range(0, pool_index + 1, MAX_FORWARD_TOKENS):
             # Preserve forward's chunk shapes even if the pool is mid-chunk.
-            stop = min(start + _CHUNK_TOKENS, length)
+            stop = min(start + MAX_FORWARD_TOKENS, length)
             need_capture = pool_index < stop
             result = self.backend.forward_step(
                 input_ids[:, start:stop].contiguous().numpy(),
@@ -198,7 +200,7 @@ class MLXSessionModel(nn.Module):
         batch, length = input_ids.shape
         if not batch or not length:
             raise BackendError("Expected a nonempty prompt")
-        chunk = max(1, _CHUNK_TOKENS // batch)
+        chunk = max(1, MAX_FORWARD_TOKENS // batch)
         start_logits = max(length - logits_to_keep, 0) if logits_to_keep else 0
         parts: dict[int, list[torch.Tensor]] = {i: [] for i in wanted}
         logits: list[torch.Tensor] = []

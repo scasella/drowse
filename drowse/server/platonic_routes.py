@@ -59,6 +59,9 @@ class PlatonicTransferResponse(TypedDict):
     p_value: float
     verdict: Literal["UNIVERSAL_CONCEPT", "PARTIAL_TRANSFER", "MODEL_SPECIFIC_QUIRK"]
     null_scores: list[float]
+    direction_null_scores: list[float]
+    direction_p_value: float | None
+    excess_reality_score: float | None
     train_indices: list[int]
     held_out_indices: list[int]
     saved_variant: NotRequired[str]

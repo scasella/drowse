@@ -6,7 +6,7 @@ import math
 from typing import Annotated, Literal, cast
 
 from fastapi import FastAPI
-from pydantic import Field, FiniteFloat
+from pydantic import Field, FiniteFloat, StrictInt
 
 from drowse.compile_out import compile_probe_out, sources
 from drowse.reflex.backfill import BackfillReport, backfill_probe_on_path
@@ -20,6 +20,8 @@ class CompileRequest(NativeRequest):
     texts: list[Annotated[str, Field(max_length=65_536)]] = Field(min_length=4, max_length=2048)
     labels: list[Literal[0, 1]] | None = Field(default=None, min_length=4, max_length=2048)
     domain: Literal["auto", "code", "trace", "prose"] = "auto"
+    layer_band: Literal["all", "middle", "late"] = "all"
+    layers: list[StrictInt] | None = Field(default=None, min_length=1, max_length=256)
     holdout_frac: FiniteFloat = Field(0.3, gt=0, lt=1)
     seed: int = 0
     max_weights: int = Field(12, ge=1, le=256)

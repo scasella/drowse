@@ -11,7 +11,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from statistics import median
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import torch
@@ -103,21 +103,47 @@ def _domain(train: list[str]) -> str:
     return "trace" if trace * 2 >= len(train) else "prose"
 
 
+LayerBand = Literal["all", "middle", "late"]
+
+
+def _layer_sequence(value: object) -> bool:
+    return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
+
+
+def _select_layers(
+    fitted: list[int], n_layers: int, *, layer_band: str, layers: Sequence[int] | None
+) -> list[int]:
+    if layer_band not in ("all", "middle", "late"):
+        raise CompileError("Expected layer_band all, middle or late")
+    if not fitted:
+        raise CompileError("Select a teacher with at least one fitted layer")
+    if layers is not None:
+        if (
+            not _layer_sequence(layers) or not layers
+            or any(type(i) is not int or i not in fitted for i in layers)
+            or len(set(layers)) != len(layers)
+        ):
+            raise CompileError("Select a nonempty sequence of unique fitted layers")
+        return sorted(layers)
+    if layer_band == "middle":
+        middle = [i for i in fitted if n_layers / 4 <= i + 0.5 <= 3 * n_layers / 4]
+        return middle or [min(fitted, key=lambda i: abs(i + 0.5 - n_layers / 2))]
+    if layer_band == "late":
+        return [i for i in fitted if i + 0.5 >= 2 * n_layers / 3] or [max(fitted)]
+    return list(fitted)
+
+
 @torch.inference_mode()
 def _teacher(
-    host: DrowseSession, selector: str, texts: Sequence[str]
+    host: DrowseSession, selector: str, texts: Sequence[str],
+    layer_band: LayerBand = "all", layers: Sequence[int] | None = None,
 ) -> tuple[list[float], list[dict[str, float]], list[int], float]:
     scores: list[float] = []
     coords: list[dict[str, float]] = []
     with host.compiler_monitor(selector) as monitor, monitor.subspace_coords_emitted():
         n = len(host.layers)
         fitted = sorted(monitor.probe_layers())
-        if not fitted:
-            raise CompileError("Select a teacher with at least one fitted layer")
-        # Middle half of the network, or nearest available fit for sparse probes.
-        layers = [i for i in fitted if n / 4 <= i + 0.5 <= 3 * n / 4]
-        if not layers:
-            layers = [min(fitted, key=lambda i: abs(i + 0.5 - n / 2))]
+        layers = _select_layers(fitted, n, layer_band=layer_band, layers=layers)
         clear_cache = getattr(getattr(host.model, "_orig_mod", host.model), "clear_cache", None)
         start = time.perf_counter_ns()
         for text in texts:
@@ -222,6 +248,8 @@ def compile_probe_out(
     *,
     labels: Sequence[int] | None = None,
     domain: str = "auto",
+    layer_band: LayerBand = "all",
+    layers: Sequence[int] | None = None,
     holdout_frac: float = 0.3,
     seed: int = 0,
     max_weights: int = 12,
@@ -241,7 +269,7 @@ def compile_probe_out(
     test, train = indices[:cut], indices[cut:]
     if domain == "auto":
         domain = _domain([texts[i] for i in train])
-    scores, coords, layers, teacher_us = _teacher(host, selector, texts)
+    scores, coords, layers, teacher_us = _teacher(host, selector, texts, layer_band, layers)
     if not all(math.isfinite(s) for s in scores) or any(not all(map(math.isfinite, r.values())) for r in coords):
         raise CompileError("Non-finite teacher readings")
     y = np.asarray(scores, dtype=float)

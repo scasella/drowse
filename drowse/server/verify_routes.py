@@ -20,6 +20,7 @@ class Limits(NativeRequest):
     kl_ceiling: FiniteFloat = EnvelopeThresholds.kl_ceiling
     repetition_ceiling: FiniteFloat = EnvelopeThresholds.repetition_ceiling
     entropy_floor: FiniteFloat = EnvelopeThresholds.entropy_floor
+    entropy_floor_ratio: FiniteFloat | None = EnvelopeThresholds.entropy_floor_ratio
 
 
 class ExperimentRequest(NativeRequest):

@@ -716,7 +716,7 @@ def run_compile(args: argparse.Namespace) -> None:
     if not isinstance(texts, list) or len(texts) < 4 or not all(isinstance(t, str) and t.strip() for t in texts):
         raise CliError("Supply four or more nonempty documents as lines or a JSON string array")
     with open_session(args) as session:
-        report = compile_probe_out(session, args.selector, texts, domain=args.domain)
+        report = compile_probe_out(session, args.selector, texts, domain=args.domain, layer_band=args.layer_band)
     emit(report, args.out_dir)
     if args.json_output:
         emit_json(report.to_dict())
@@ -737,6 +737,7 @@ GROUP = Verb(
              args=(MODEL, arg("selector"), arg("--texts", required=True, metavar="FILE",
                    help="One document per line or a JSON array of strings"),
                    arg("--domain", choices=("auto", "code", "trace", "prose"), default="auto"),
+                   arg("--layer-band", choices=("all", "middle", "late"), default="all"),
                    arg("--out-dir", default="compiled-probe"), MODEL_LOAD, JSON)),
         Verb(
             "extract", "Extract a steering vector (a 2-node flat manifold)",

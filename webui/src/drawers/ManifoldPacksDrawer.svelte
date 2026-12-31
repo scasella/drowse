@@ -462,6 +462,9 @@
             <div class="transfer-result" role="status">
               <span class="reality">Cross-Substrate Reality Score {result.reality_score.toFixed(3)}</span>
               <span class="meta">{tested} · {result.verdict.replaceAll("_", " ")} · p = {result.p_value.toPrecision(3)}</span>
+              {#if result.excess_reality_score != null && result.direction_p_value != null}
+                <span class="meta">Excess over random directions {result.excess_reality_score.toFixed(3)} · Direction p = {result.direction_p_value.toPrecision(3)}</span>
+              {/if}
               <span class="meta">{result.held_out_indices.length} held out · Spearman {result.spearman.toFixed(3)} · {(result.sign_agreement * 100).toFixed(1)}% same sign</span>
               {#if result.saved_variant}<span class="meta">Saved {result.saved_variant}</span>{/if}
             </div>

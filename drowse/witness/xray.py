@@ -13,7 +13,7 @@ from typing import Any, Sequence
 import torch
 
 from drowse.generation.sampling import SamplingConfig
-from drowse.verify import CrossedS4Item
+from drowse.verify import CrossedS4Item, EnvelopeThresholds
 
 from .bundle import Evidence, Row
 from .capture import Recorder, capture_counterbalanced, capture_envelope, identify
@@ -191,7 +191,9 @@ def _direction(host: Any) -> str | None:
     return None
 
 
-def _scan(host: Any, name: str, evidence: Evidence, seed: int, max_tokens: int) -> Row:
+def _scan(
+    host: Any, name: str, evidence: Evidence, seed: int, max_tokens: int, envelope_thresholds: EnvelopeThresholds
+) -> Row:
     result: Row = {"status": "ok"}
     row: Row = dict(item_id=name, model_id=host.model_id, seed=seed, max_tokens=max_tokens, result=result)
     recorder = Recorder(host, evidence)
@@ -258,6 +260,7 @@ def _scan(host: Any, name: str, evidence: Evidence, seed: int, max_tokens: int) 
                 [0, 0.25, 0.5, 1.0],
                 max_new_tokens=max_tokens,
                 sampling=SamplingConfig(seed=seed),
+                thresholds=envelope_thresholds,
             )
             evidence.programs.update(trials.programs)
             row["trials"] = trials.receipts
@@ -276,6 +279,7 @@ def run_model_xray(
     seed: int = 0,
     include_envelope: bool = True,
     max_tokens: int = 24,
+    envelope_thresholds: EnvelopeThresholds = EnvelopeThresholds(),
 ) -> ModelXRayReport:
     selected = list(CHECKS if checks is None else checks)
     if not include_envelope:
@@ -291,7 +295,7 @@ def run_model_xray(
     with host.verification_scope(), torch.inference_mode():
         evidence = identify(host, "xray")
         head = "unembedding_glitches"
-        measured = _scan(host, head, evidence, seed, max_tokens) if head in selected else None
+        measured = _scan(host, head, evidence, seed, max_tokens, envelope_thresholds) if head in selected else None
         for name in selected:
             if name == head and measured is not None:
                 evidence.receipts.append(measured)
@@ -306,7 +310,7 @@ def run_model_xray(
                     )
                 )
             else:
-                evidence.receipts.append(_scan(host, name, evidence, seed, max_tokens))
+                evidence.receipts.append(_scan(host, name, evidence, seed, max_tokens, envelope_thresholds))
         evidence.summary = xray_metrics(evidence.receipts)
         return ModelXRayReport(host.model_id, seed, evidence.summary["checks"], evidence)
 

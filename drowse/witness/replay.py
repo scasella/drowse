@@ -60,7 +60,7 @@ def replay_witness_bundle(session: Any, path: Source) -> ReplayReport:
 
 def _replay(session: Any, path: Source) -> ReplayReport:
     from drowse.generation.sampling import SamplingConfig
-    from drowse.verify import run_null_arena
+    from drowse.verify import EnvelopeThresholds, run_null_arena
     from .verifier import verify_and_read
     from .capture import identify
     from .metrics import arm_score
@@ -158,14 +158,23 @@ def _replay(session: Any, path: Source) -> ReplayReport:
                 layers=first["layers"],
             )
         elif evidence.protocol in ("xray", "envelope"):
+            def envelope_trials(receipts: list[Row]) -> list[Row]:
+                if evidence.protocol == "envelope":
+                    return receipts
+                return next((r.get("trials", []) for r in receipts if r["item_id"] == "steering_cliff"), [])
+
+            trials = envelope_trials(rows)
+            thresholds = EnvelopeThresholds()
+            if trials:
+                thresholds = EnvelopeThresholds(**{"entropy_floor_ratio": None, **trials[0]["thresholds"]})
             if evidence.protocol == "xray":
                 scan = run_model_xray(
-                    session, checks=[r["item_id"] for r in rows], seed=first["seed"], max_tokens=first["max_tokens"]
+                    session, checks=[r["item_id"] for r in rows], seed=first["seed"], max_tokens=first["max_tokens"],
+                    envelope_thresholds=thresholds,
                 )
                 fresh = scan.evidence
             else:
                 from .capture import capture_envelope
-                from drowse.verify import EnvelopeThresholds
 
                 _, fresh = capture_envelope(
                     session,
@@ -174,8 +183,14 @@ def _replay(session: Any, path: Source) -> ReplayReport:
                     [r["alpha"] for r in rows],
                     sampling=sampling_config(first["sampling"]),
                     max_new_tokens=first["sampling"]["max_tokens"],
-                    thresholds=EnvelopeThresholds(**first["thresholds"]),
+                    thresholds=thresholds,
                 )
+            # Older envelopes used the absolute floor and recorded negatives before the baseline.
+            if trials and "entropy_floor_ratio" not in trials[0]["thresholds"]:
+                replayed = envelope_trials(fresh.receipts)
+                replayed.sort(key=lambda row: row["alpha"])
+                for receipt in replayed:
+                    receipt["thresholds"].pop("entropy_floor_ratio", None)
             if fresh.programs != evidence.programs:
                 raise WitnessConflict("Experiment used different programs")
             for old, new in zip(rows, fresh.receipts, strict=True):

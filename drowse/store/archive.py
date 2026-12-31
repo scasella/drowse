@@ -277,6 +277,7 @@ def _anchor_payloads(bundle: PortableAnchorBundle) -> dict[str, bytes]:
         "source_model_fingerprint": bundle.source_model_fingerprint,
         "nodes_sha256": bundle.nodes_sha256,
         "n_layers": bundle.n_layers,
+        "n_direction_nulls": bundle.n_direction_nulls,
         "prompts": bundle.prompts,
         "prompt_ids": bundle.prompt_ids,
         "relative_depths": bundle.depths,
@@ -288,7 +289,10 @@ def _anchor_payloads(bundle: PortableAnchorBundle) -> dict[str, bytes]:
     }
     payloads = {
         "manifest": json.dumps(manifest, sort_keys=True).encode(),
-        "projections": save({str(i): t.contiguous() for i, t in bundle.projections.items()}),
+        "projections": save({
+            **{str(i): t.contiguous() for i, t in bundle.projections.items()},
+            **{f"null:{i}": t.contiguous() for i, t in bundle.direction_null_projections.items()},
+        }),
     }
     if any(len(payloads[k]) > limit for k, limit in _ANCHOR_LIMITS.items()):
         raise DrowseArchiveError("Portable anchor manifest or projections exceed the size limit")
@@ -306,24 +310,32 @@ def load_portable_anchors(folder: Path) -> PortableAnchorBundle:
                 raise DrowseArchiveError(f"Oversized {path}")
         meta = json.loads((folder / _ANCHORS["manifest"]).read_bytes())
         tensors = load((folder / _ANCHORS["projections"]).read_bytes())
+        projections, controls = {}, {}
+        for key, tensor in tensors.items():
+            suffix = key.removeprefix("null:")
+            index = int(suffix)
+            if index < 0 or str(index) != suffix:
+                raise ValueError("noncanonical anchor layer key")
+            (projections if suffix == key else controls)[index] = tensor
+        count = meta.get("n_direction_nulls", 0)
         spectra = meta["cross_covariance"]["source_singular_values"]
         if (not isinstance(meta["prompts"], list)
                 or not all(isinstance(p, str) for p in meta["prompts"])
                 or type(meta["n_layers"]) is not int
                 or not all(isinstance(meta[k], str) for k in (
                     "source_model_id", "source_model_fingerprint", "nodes_sha256",
-                )) or any(str(int(i)) != i for i in tensors)
+                )) or type(count) is not int or count < 0
                 or not isinstance(spectra, dict) or any(str(int(i)) != i for i in spectra)):
             raise ValueError("invalid anchor metadata")
         bundle = PortableAnchorBundle(
             meta["source_model_id"], meta["n_layers"], tuple(meta["prompts"]),
-            {int(i): t for i, t in tensors.items()}, meta["source_model_fingerprint"], meta["nodes_sha256"],
-            {int(i): values for i, values in spectra.items()},
+            projections, meta["source_model_fingerprint"], meta["nodes_sha256"],
+            {int(i): values for i, values in spectra.items()}, controls,
         )
         bundle.validate()
-        if (bundle.prompt_ids != meta["prompt_ids"]
+        if (bundle.n_direction_nulls != count or bundle.prompt_ids != meta["prompt_ids"]
                 or meta["relative_depths"] != {str(i): d for i, d in bundle.depths.items()}
-                or meta["cross_covariance"]["ranks"] != {i: t.shape[1] for i, t in tensors.items()}):
+                or meta["cross_covariance"]["ranks"] != {str(i): t.shape[1] for i, t in projections.items()}):
             raise ValueError("anchor identities, depths or ranks disagree")
         return bundle
     except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError, SafetensorError) as exc:

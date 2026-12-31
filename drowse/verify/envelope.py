@@ -41,6 +41,7 @@ class EnvelopeThresholds:
     kl_ceiling: float = 2.0
     repetition_ceiling: float = 0.5
     entropy_floor: float = 0.5
+    entropy_floor_ratio: float | None = 0.4
 
     def __post_init__(self) -> None:
         if (
@@ -51,15 +52,24 @@ class EnvelopeThresholds:
         ):
             raise InvalidEnvelopeError("expected positive KL and entropy thresholds and repetition in (0, 1]")
 
-    def zone(self, kl: float, repeat: float, entropy: float) -> Zone:
+        ratio = self.entropy_floor_ratio
+        if ratio is not None and (type(ratio) not in (int, float) or not 0 < ratio < 0.5):
+            raise InvalidEnvelopeError("entropy_floor_ratio must be null or strictly between 0 and 0.5")
+
+    def zone(self, kl: float, repeat: float, entropy: float, *, baseline_entropy: float | None = None) -> Zone:
+        floor = self.entropy_floor
+        if (baseline_entropy is not None and 0 <= baseline_entropy < math.inf
+                and self.entropy_floor_ratio is not None):
+            floor = min(floor, baseline_entropy * self.entropy_floor_ratio)
         if (
             not all(map(math.isfinite, (kl, repeat, entropy)))
+            or entropy < 0
             or kl >= self.kl_ceiling
             or repeat >= self.repetition_ceiling
-            or entropy <= self.entropy_floor
+            or (floor > 0 and entropy <= floor)
         ):
             return "collapse"
-        if kl * 2 >= self.kl_ceiling or repeat * 2 >= self.repetition_ceiling or entropy <= 2 * self.entropy_floor:
+        if kl * 2 >= self.kl_ceiling or repeat * 2 >= self.repetition_ceiling or (floor > 0 and entropy <= 2 * floor):
             return "caution"
         return "safe"
 
@@ -166,6 +176,7 @@ def _point(
     reads: dict[int, torch.Tensor],
     behavior: BehaviorManifold | None,
     on_trial: Callable[[float, dict[str, float | None]], None] | None,
+    baseline_entropy: float | None = None,
 ) -> EnvelopePoint:
     n = repeated = 0
     kl = entropy = nll = shift = distance = 0.0
@@ -202,7 +213,7 @@ def _point(
             observed.setdefault("naturalness_dist", None)
             on_trial(alpha, observed)
     rate = repeated / n
-    zone = thresholds.zone(kl / n, rate, entropy / n)
+    zone = thresholds.zone(kl / n, rate, entropy / n, baseline_entropy=entropy / n if alpha == 0 else baseline_entropy)
     perplexity = math.exp(nll / n) if nll / n < 709 else math.inf
 
     if not all(map(math.isfinite, (perplexity, shift, distance))):
@@ -260,10 +271,13 @@ def evaluate_stability_envelope(
             norm = target.metric.mahalanobis_norm(layer, write)
             if norm > 0:
                 reads[layer] = target.metric.apply_inv(layer, write) / norm
-        points = [
-            _point(host, target.steering(alpha), prompts, alpha, config, thresholds, reads, behavior_manifold, on_trial)
-            for alpha in sorted({0.0, *alphas})
-        ]
+
+        def measure(alpha: float, baseline_entropy: float | None = None) -> EnvelopePoint:
+            return _point(host, target.steering(alpha), prompts, alpha, config, thresholds, reads,
+                          behavior_manifold, on_trial, baseline_entropy)
+
+        base = measure(0.0)
+        points = [base if alpha == 0 else measure(alpha, base.mean_entropy) for alpha in sorted({0.0, *alphas})]
     safe = caution = collapse = None
     for point in points:
         if point.alpha < 0:

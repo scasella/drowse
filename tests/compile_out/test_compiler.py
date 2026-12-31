@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 
 from drowse.compile_out import compile_probe_out, emit
-from drowse.compile_out.distill import _teacher
+from drowse.compile_out.distill import _select_layers, _teacher
+from drowse.compile_out.errors import CompileError
 from tests.support.sessions import register_vectors
 
 
@@ -360,3 +361,47 @@ def test_noisy_collinear_fit_ignores_singletons(monkeypatch: Any):
         assert "empty_handlers" not in rule.weights
         assert len(rule.weights) < 11
         assert rule.heldout_r2 is not None and rule.heldout_r2 > 0.8
+
+
+def test_layer_selection() -> None:
+    fitted = list(range(12))
+    for band, expected in (("all", fitted), ("middle", fitted[3:9]), ("late", fitted[8:])):
+        assert _select_layers(fitted, 12, layer_band=band, layers=None) == expected
+        assert _select_layers(fitted, 12, layer_band=band, layers=[11, 0]) == [0, 11]
+    assert _select_layers([0, 2], 12, layer_band="late", layers=None) == [2]
+    assert _select_layers([0, 2], 12, layer_band="middle", layers=None) == [2]
+    with pytest.raises(CompileError):
+        _select_layers(fitted, 12, layer_band="unknown", layers=[0])
+    invalid: list[Any] = [[], [1, 1], [True], [12], [-1], "1", b"1", bytearray([1]), {1}]
+    for layers in invalid:
+        with pytest.raises(CompileError):
+            _select_layers(fitted, 12, layer_band="all", layers=layers)
+
+
+def test_late_only_teacher(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+
+    def capture(model: Any, layers: Any, ids: Any, *, layer_indices: list[int], **kwargs: Any) -> dict[int, float]:
+        return {i: float(ids.item() % 2) if i >= 10 else 0.0 for i in layer_indices}
+
+    def score(hidden: dict[int, float]) -> Any:
+        return {"truth": SimpleNamespace(coords=[sum(hidden.values())],
+                                         subspace_coords_per_layer={i: [v] for i, v in hidden.items()})}
+
+    monitor = SimpleNamespace(subspace_coords_emitted=nullcontext, probe_layers=lambda: range(12), score_single_token=score)
+    host: Any = SimpleNamespace(model_id="late", model=object(), layers=range(12), device="cpu",
+                                tokenizer=SimpleNamespace(encode=lambda text: [int(text)]),
+                                compiler_monitor=lambda _: nullcontext(monitor))
+    monkeypatch.setattr("drowse.compile_out.distill.capture_pooled", capture)
+    texts = list(map(str, range(80)))
+    labels = [i % 2 for i in range(80)]
+    default = compile_probe_out(host, "truth", texts, labels=labels)
+    late = compile_probe_out(host, "truth", texts, labels=labels, layer_band="late")
+    middle = compile_probe_out(host, "truth", texts, labels=labels, layer_band="middle")
+    assert default.layers == list(range(12)) and late.layers == list(range(8, 12))
+    assert middle.layers == list(range(3, 9))
+    assert default.tier2.heldout_auroc == late.tier2.heldout_auroc == 1
+    assert middle.tier2.heldout_auroc == 0.5
+    assert compile_probe_out(host, "truth", texts, layers=[10, 1]).layers == [1, 10]
+    with pytest.raises(CompileError):
+        compile_probe_out(host, "truth", texts, layers=[12])

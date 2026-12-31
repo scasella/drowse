@@ -52,8 +52,9 @@ def test_cli(monkeypatch: Any, tiny_session: Any, tmp_path: Any, capsys: Any):
     register_vectors(tiny_session, "truth")
     corpus = tmp_path / "corpus.txt"
     corpus.write_text("A\nB\nC\nD\nE")
-    main(["manifold", "compile", "m", "truth", "--texts", str(corpus), "--out-dir", str(tmp_path), "-j"])
+    main(["manifold", "compile", "m", "truth", "--texts", str(corpus), "--out-dir", str(tmp_path), "--layer-band", "late", "-j"])
     assert json.loads(capsys.readouterr().out)["sha256"] == json.loads((tmp_path / "guard.json").read_text())["sha256"]
+    assert json.loads((tmp_path / "guard.json").read_text())["layers"] == [3]
     src = tmp_path / "tree.json"
     main(["experiment", "reflex", "m", "hello", "--reflex", "anti_collapse", "--max-tokens", "6", "-o", str(src), "-j"])
     assert json.loads(capsys.readouterr().out)["results"]
@@ -110,3 +111,20 @@ def test_single_reply_reflex_validation(tiny_session: Any, app_client: Any):
             assert error["type"] == "error" and error["status"] == 400
             assert all(word in error["message"] for word in ("verify_pause", "drowse_fork_token", "generate_with_reflex"))
     assert tiny_session.tree.rev == rev
+
+
+def test_compile_layers(tiny_session: Any, app_client: Any) -> None:
+    register_vectors(tiny_session, "truth")
+    client = app_client(tiny_session)
+
+    def post(**kwargs: Any) -> Any:
+        return client.post("/drowse/v1/compile/distill", json={
+            "selector": "truth", "texts": ["alpha", "beta", "gamma", "delta"], **kwargs,
+        })
+
+    assert post().json()["layers"] == [0, 1, 2, 3]
+    assert post(layer_band="late").json()["layers"] == [3]
+    assert post(layer_band="middle", layers=[3, 0]).json()["layers"] == [0, 3]
+    assert post(layer_band="early").status_code == 400
+    for layers in ([], [True], [1, 1], [9], ["1"], [1] * 257):
+        assert post(layers=layers).status_code == 400

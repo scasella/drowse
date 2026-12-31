@@ -273,6 +273,8 @@ _SPECS_LOCK = threading.Lock()
 
 
 def _structure(model: nn.Module) -> tuple[tuple[nn.Module, type], ...]:
+    if not callable(getattr(model, "named_modules", None)):
+        raise UnsupportedBlockError("Expected a torch module with input embeddings")
     return tuple(
         (module, type(module)) for name, module in model.named_modules() if name
     )
@@ -299,7 +301,18 @@ def model_spec(model: PreTrainedModel) -> ModelSpec:
     return spec
 
 
+def _input_embedding(model: Any) -> nn.Embedding:
+    get_embed = getattr(model, "get_input_embeddings", None)
+    embed = get_embed() if callable(get_embed) else None
+    if not isinstance(embed, nn.Embedding):
+        raise UnsupportedBlockError(
+            f"input embedding is {type(embed).__name__}, not an nn.Embedding"
+        )
+    return embed
+
+
 def _discover(model: PreTrainedModel) -> ModelSpec:
+    embed = _input_embedding(model)
     layers = get_layers(model)
     owner = _block_list_owner(model, layers)
     config = text_config(model)
@@ -315,11 +328,6 @@ def _discover(model: PreTrainedModel) -> ModelSpec:
         _block_spec(index, block, config, takes_layer_type)
         for index, block in enumerate(layers)
     )
-    embed = model.get_input_embeddings()
-    if not isinstance(embed, nn.Embedding):
-        raise UnsupportedBlockError(
-            f"input embedding is {type(embed).__name__}, not an nn.Embedding"
-        )
     d_model = int(embed.weight.shape[1])
     embed_scale = _embed_scale(embed)
     unembed = get_unembedding(model)

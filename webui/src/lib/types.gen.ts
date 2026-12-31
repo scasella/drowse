@@ -1081,6 +1081,9 @@ export interface PlatonicTransferResponse {
   p_value: number;
   verdict: "UNIVERSAL_CONCEPT" | "PARTIAL_TRANSFER" | "MODEL_SPECIFIC_QUIRK";
   null_scores: number[];
+  direction_null_scores: number[];
+  direction_p_value: number | null;
+  excess_reality_score: number | null;
   train_indices: number[];
   held_out_indices: number[];
   saved_variant?: string;

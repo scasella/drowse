@@ -172,7 +172,13 @@ def envelope(rows: list[Row]) -> Row:
     points = []
     counts = dict(safe=0, caution=0, collapse=0)
     safe = caution = collapse = None
-    for alpha, trials in sorted(groups.items()):
+    # Receipts predating relative thresholds always used the absolute floor.
+    ratio = t.get("entropy_floor_ratio")
+    if ratio is not None and not 0 < number(ratio) < 0.5:
+        raise WitnessError("Invalid envelope entropy floor ratio")
+    floor = t["entropy_floor"]
+    for alpha in sorted(groups, key=lambda a: (a != 0, a)):
+        trials = groups[alpha]
         repeated = n = 0
         for trial in trials:
             ids = trial["token_ids"]
@@ -188,6 +194,8 @@ def envelope(rows: list[Row]) -> Row:
             return None if None in values else sum(map(number, values)) / n
 
         kl, entropy, nll = map(avg, ("kl", "entropy", "nll"))
+        if alpha == 0 and ratio is not None and entropy is not None and 0 <= entropy < math.inf:
+            floor = min(floor, entropy * ratio)
         shift = avg(shift_key)
         distance = avg("naturalness_dist") if shift_key == "target_shift" else None
         kl = max(0.0, kl) if kl is not None else None
@@ -196,15 +204,16 @@ def envelope(rows: list[Row]) -> Row:
         if (
             kl is None
             or entropy is None
+            or entropy < 0
             or perplexity is None
             or any(trial["scores"].get("nonfinite") for trial in trials)
             or (shift_key == "shift" and shift is None)
             or kl >= t["kl_ceiling"]
             or rate >= t["repetition_ceiling"]
-            or entropy <= t["entropy_floor"]
+            or (floor > 0 and entropy <= floor)
         ):
             zone = "collapse"
-        elif 2 * kl >= t["kl_ceiling"] or 2 * rate >= t["repetition_ceiling"] or entropy <= 2 * t["entropy_floor"]:
+        elif 2 * kl >= t["kl_ceiling"] or 2 * rate >= t["repetition_ceiling"] or (floor > 0 and entropy <= 2 * floor):
             zone = "caution"
         else:
             zone = "safe"
@@ -228,6 +237,7 @@ def envelope(rows: list[Row]) -> Row:
                 caution = alpha
             else:
                 safe = alpha
+    points.sort(key=lambda p: p["alpha"])
     return dict(
         points=points, zone_counts=counts, safe_max_alpha=safe, caution_max_alpha=caution, collapse_alpha=collapse
     )

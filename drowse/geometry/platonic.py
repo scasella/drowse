@@ -48,6 +48,11 @@ class PortableAnchorBundle:
     nodes_sha256: str = ""
     # Source-only diagnostics. Never consumed by the target fit or the split.
     cross_covariance_spectra: dict[int, list[float]] = field(default_factory=dict)
+    direction_null_projections: dict[int, Tensor] = field(default_factory=dict)
+
+    @property
+    def n_direction_nulls(self) -> int:
+        return len(next(iter(self.direction_null_projections.values()))) if self.direction_null_projections else 0
 
     @property
     def prompt_ids(self) -> list[str]:
@@ -63,9 +68,14 @@ class PortableAnchorBundle:
             raise AlignmentError("Missing source model or fitted layers")
         if self.cross_covariance_spectra and self.projections.keys() != self.cross_covariance_spectra.keys():
             raise AlignmentError("Cross-covariance metadata must cover all projected layers")
+        controls = self.direction_null_projections
+        if controls and controls.keys() != self.projections.keys():
+            raise AlignmentError("Direction nulls must cover all projected layers")
+        count = None
         for layer, rows in self.projections.items():
             if (
-                not 0 <= layer < self.n_layers
+                type(layer) is not int or not 0 <= layer < self.n_layers
+                or not torch.is_tensor(rows)
                 or rows.ndim != 2
                 or rows.shape[0] != len(self.prompts)
                 or not rows.shape[1]
@@ -73,6 +83,15 @@ class PortableAnchorBundle:
                 or not torch.isfinite(rows).all()
             ):
                 raise AlignmentError(f"Invalid portable projections at L{layer}")
+            if controls:
+                nulls = controls[layer]
+                if (
+                    not torch.is_tensor(nulls) or nulls.ndim != 3 or not nulls.shape[0]
+                    or nulls.shape[1:] != rows.shape or (count is not None and nulls.shape[0] != count)
+                    or nulls.dtype != torch.float32 or not torch.isfinite(nulls).all()
+                ):
+                    raise AlignmentError(f"Invalid direction null projections at L{layer}")
+                count = nulls.shape[0]
             if self.cross_covariance_spectra:
                 values = self.cross_covariance_spectra[layer]
                 if len(values) != rows.shape[1] or any(
@@ -102,6 +121,9 @@ class PlatonicTransferReport:
     p_value: float
     null_scores: list[float]
     verdict: str
+    direction_null_scores: list[float] = field(default_factory=list)
+    direction_p_value: float | None = None
+    excess_reality_score: float | None = None
 
     @property
     def reality_score(self) -> float:
@@ -118,6 +140,9 @@ class PlatonicTransferReport:
             "p_value": self.p_value,
             "verdict": self.verdict,
             "null_scores": self.null_scores,
+            "direction_null_scores": self.direction_null_scores,
+            "direction_p_value": self.direction_p_value,
+            "excess_reality_score": self.excess_reality_score,
             "train_indices": self.train_indices,
             "held_out_indices": self.held_out_indices,
             "layers": [
@@ -148,13 +173,29 @@ def _metric(host: AnchorHost, layers: Sequence[int]) -> LayerWhitener:
     return metric
 
 
+def _neutral_frame(metric: LayerWhitener, layer: int) -> Tensor:
+    """Mahalanobis-orthonormal writes spanning the centered neutral observations."""
+    z, _, _ = metric.woodbury_factors(layer, device=torch.device("cpu"), dtype=torch.float32)
+    w = metric.whiten(layer, z).double()
+    gram = w @ w.T
+    eig, axes = torch.linalg.eigh((gram + gram.T) / 2)
+    keep = eig > eig.max() * 1e-6
+    return (axes[:, keep].T @ z.double()) / eig[keep].sqrt()[:, None]
+
+
 def extract_portable_anchors(
     host: SourceHost,
     manifold_key: str,
     *,
     anchor_prompts: Sequence[str] | None = None,
+    n_direction_nulls: int = 24,
+    null_seed: int = 0,
 ) -> PortableAnchorBundle:
     """Capture the dual-frame coordinates of a fitted probe, in prompt order."""
+    if type(n_direction_nulls) is not int or n_direction_nulls < 0:
+        raise RequestError("n_direction_nulls must be a nonnegative integer")
+    if type(null_seed) is not int or not 0 <= null_seed < 2**63:
+        raise RequestError("Use a null_seed in [0, 2^63)")
     with host.verification_scope():
         if host.whitener is None:
             raise WhitenerError("Portable extraction requires a Mahalanobis whitener")
@@ -169,15 +210,31 @@ def extract_portable_anchors(
         if rank >= len(prompts) - max(4, len(prompts) // 4):
             raise AlignmentError(f"Provide more anchor prompts to fit rank {rank} with a holdout")
         # Budget room for safetensors headers. Prefer layers carrying the most share.
-        remaining = 249_000
+        remaining, header = 249_000, 128
         selected = []
+        per_draw = 0
+        capacities = []
         for layer in sorted(layers, key=manifold.mahalanobis_share.__getitem__, reverse=True):
-            cost = 128 + 4 * len(prompts) * manifold.layers[layer].basis.shape[0]
-            if cost <= remaining:
+            size = 4 * len(prompts) * manifold.layers[layer].basis.shape[0]
+            if header + size <= remaining:
                 selected.append(layer)
-                remaining -= cost
+                remaining -= header + size
+                per_draw += size
+                # One additional tensor header per layer for all its controls.
+                capacities.append(max(0, (remaining - header * len(selected)) // per_draw))
         if not selected:
             raise AlignmentError("Anchor projections exceed 250 KB. Use fewer prompts.")
+        # A one-sided p <= 0.05 needs at least 19 controls. Keep the longest
+        # share-ranked prefix supporting that resolution, then fill spare space.
+        # If even the top layer cannot fit, retain all selected real layers.
+        target_min = min(n_direction_nulls, 19)
+        if capacities[-1] < target_min <= capacities[0]:
+            while capacities[-1] < target_min:
+                selected.pop()
+                capacities.pop()
+        draws = min(n_direction_nulls, capacities[-1])
+        rng = torch.Generator().manual_seed(null_seed)
+        controls: dict[int, Tensor] = {}
         rows = host.anchor_rows(prompts, sorted(selected))
         means = metric.layer_means
         projections = {}
@@ -200,6 +257,17 @@ def extract_portable_anchors(
             y = projections[layer].double()
             cross = (y - y.mean(0)).T @ centered.double() / len(y)
             spectra[layer] = torch.linalg.svdvals(metric.whiten(layer, cross)).tolist()
+            if draws:
+                frame = _neutral_frame(metric, layer)
+                r = len(sub.basis)
+                if len(frame) < r:
+                    controls.clear()
+                    draws = 0
+                    continue
+                coefficients = torch.randn(draws, len(frame), r, generator=rng, dtype=torch.float64)
+                basis = torch.linalg.qr(coefficients).Q.transpose(1, 2) @ frame
+                reads = metric.apply_inv(layer, basis.float())
+                controls[layer] = centered @ reads.transpose(1, 2)
         bundle = PortableAnchorBundle(
             host.model_id,
             len(host.layers),
@@ -208,16 +276,33 @@ def extract_portable_anchors(
             str(manifold.metadata.get("model_fingerprint", "")),
             str(manifold.metadata.get("nodes_sha256", "")),
             spectra,
+            controls,
         )
         bundle.validate()
         return bundle
+
+
+def _training_kernel(metric: LayerWhitener, layer: int, x: Tensor) -> tuple[Tensor, Tensor]:
+    """Center and factor once for the probe and all controls, using training rows only."""
+    x = x.double() - x.double().mean(0)
+    z = metric.whiten(layer, x)
+    kernel = z @ z.T
+    ridge = kernel.diagonal().mean().clamp_min(1e-12) * 1e-4
+    try:
+        return x, torch.linalg.cholesky(kernel + ridge * torch.eye(len(x), dtype=x.dtype))
+    except RuntimeError as exc:
+        raise AlignmentError(f"Invalid training kernel at target L{layer}") from exc
+
+
+class _DegenerateFrame(AlignmentError):
+    """The fitted directions are linearly dependent in the target metric."""
 
 
 def _fit_frame(
     metric: LayerWhitener,
     layer: int,
     source_layer: int,
-    x: Tensor,
+    training: tuple[Tensor, Tensor],
     y: Tensor,
 ) -> TargetFrame:
     """Dual ridge in whitened target space, followed by orthogonal Procrustes.
@@ -225,27 +310,26 @@ def _fit_frame(
     Only the training rows enter the kernel, centering, ridge or orientation.
     The coefficients combine *unwhitened* displacements to yield writes.
     """
-    x = x.double() - x.double().mean(0)
+    x, factor = training
     y = y.double() - y.double().mean(0)
     if y.shape[1] >= len(y) or y.shape[1] > x.shape[1]:
         raise AlignmentError(f"Insufficient training rows or target width for rank {y.shape[1]}")
-    z = metric.whiten(layer, x)
-    kernel = z @ z.T
-    ridge = kernel.diagonal().mean().clamp_min(1e-12) * 1e-4
     try:
-        weights = torch.linalg.solve(kernel + ridge * torch.eye(len(x), dtype=x.dtype), y)
+        weights = torch.cholesky_solve(y, factor)
         raw = weights.T @ x
         gram = metric.subspace_gram(layer, raw).double()
-        lower = torch.linalg.cholesky((gram + gram.T) / 2)
+        lower, info = torch.linalg.cholesky_ex((gram + gram.T) / 2)
+        if info.item():
+            raise _DegenerateFrame(f"Training anchors collapse at target L{layer}")
         basis = torch.linalg.solve_triangular(lower, raw, upper=False)
         fitted = x @ metric.apply_inv(layer, basis).T
         u, values, vh = torch.linalg.svd(fitted.T @ y / len(x), full_matrices=False)
     except RuntimeError as exc:
-        raise AlignmentError(f"Training anchors collapse at target L{layer}") from exc
+        raise _DegenerateFrame(f"Training anchors collapse at target L{layer}") from exc
     basis = ((u @ vh).T @ basis).float()
     read = metric.apply_inv(layer, basis)
     if not torch.allclose(read @ basis.T, torch.eye(len(basis)), atol=1e-4, rtol=0):
-        raise AlignmentError(f"Unstable target frame at L{layer}")
+        raise _DegenerateFrame(f"Unstable target frame at L{layer}")
     return TargetFrame(source_layer, basis, read, values.tolist())
 
 
@@ -264,7 +348,10 @@ def _standardize(rows: Tensor) -> Tensor:
 
 
 def _correlation(a: Tensor, b: Tensor) -> float:
-    return float((a * b).sum(0).mean().clamp(-1, 1))
+    score = float((a * b).sum(0).mean().clamp(-1, 1))
+    if not math.isfinite(score):
+        raise AlignmentError("Nonfinite holdout correlation")
+    return score
 
 
 def transport_portable_pack(
@@ -279,9 +366,9 @@ def transport_portable_pack(
     """
     bundle = anchor_bundle
     bundle.validate()
-    if n_nulls < 1:
+    if type(n_nulls) is not int or n_nulls < 1:
         raise RequestError("n_nulls must be positive")
-    if not 0 <= seed < 2**63:
+    if type(seed) is not int or not 0 <= seed < 2**63:
         raise RequestError("Use a seed in [0, 2^63)")
     rng = torch.Generator().manual_seed(seed)
     order = torch.randperm(len(bundle.prompts), generator=rng)
@@ -300,6 +387,9 @@ def transport_portable_pack(
         source_for.setdefault(round(depth * (count - 1)), src)
     frames = {}
     expected, observed = [], []
+    # A draw is a joint control across all mapped layers. Drop it in full if
+    # any one of its frames is singular.
+    controls: dict[int, list[tuple[Tensor, Tensor]]] = {k: [] for k in range(bundle.n_direction_nulls)}
     with target_host.verification_scope():
         metric = _metric(target_host, sorted(source_for))
         means = metric.layer_means
@@ -309,10 +399,20 @@ def transport_portable_pack(
             if not torch.isfinite(x).all():
                 raise AlignmentError(f"Nonfinite target activations at L{layer}")
             y = bundle.projections[src]
-            frame = _fit_frame(metric, layer, src, x[train], y[train])
+            training = _training_kernel(metric, layer, x[train])
+            frame = _fit_frame(metric, layer, src, training, y[train])
             frames[layer] = frame
             expected.append(y[test])
-            observed.append(x[test] @ frame.read.T)
+            held_out = x[test]
+            observed.append(held_out @ frame.read.T)
+            for k in list(controls):
+                control = bundle.direction_null_projections[src][k]
+                try:
+                    fitted = _fit_frame(metric, layer, src, training, control[train])
+                except _DegenerateFrame:
+                    del controls[k]
+                    continue
+                controls[k].append((control[test], held_out @ fitted.read.T))
     a, b = torch.cat(expected, 1), torch.cat(observed, 1)
     sign = float((a.sign() == b.sign()).double().mean())
     spearman = _correlation(_standardize(_ranks(a)), _standardize(_ranks(b)))
@@ -320,10 +420,22 @@ def transport_portable_pack(
     score = _correlation(a, b)
     nulls = [_correlation(a[torch.randperm(len(test), generator=rng)], b) for _ in range(n_nulls)]
     p = (1 + sum(value >= score for value in nulls)) / (1 + n_nulls)
+    direction_scores = []
+    direction_p = excess = None
+    passes_direction_test = True
+    if bundle.n_direction_nulls:
+        if not controls:
+            raise AlignmentError("All source direction controls collapsed during training")
+        for pairs in controls.values():
+            source, target = zip(*pairs)
+            direction_scores.append(_correlation(_standardize(torch.cat(source, 1)), _standardize(torch.cat(target, 1))))
+        direction_p = (1 + sum(v >= score for v in direction_scores)) / (1 + len(direction_scores))
+        excess = score - sum(direction_scores) / len(direction_scores)
+        passes_direction_test = direction_p <= 0.05 and excess > 0
     verdict = "MODEL_SPECIFIC_QUIRK"
-    if p <= 0.01 and score >= 0.5:
+    if passes_direction_test and p <= 0.01 and score >= 0.5:
         verdict = "UNIVERSAL_CONCEPT"
-    elif p <= 0.05 and score > 0:
+    elif passes_direction_test and p <= 0.05 and score > 0:
         verdict = "PARTIAL_TRANSFER"
     return PlatonicTransferReport(
         bundle.source_model_id,
@@ -337,4 +449,7 @@ def transport_portable_pack(
         p,
         nulls,
         verdict,
+        direction_scores,
+        direction_p,
+        excess,
     )

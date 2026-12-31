@@ -735,7 +735,7 @@ export interface RuntimeVerifyService {
   envelope(body: {
     capture?: boolean;
     selector: string; prompts: string[]; alphas?: string | number[]; max_tokens?: number;
-    thresholds?: { kl_ceiling?: number; repetition_ceiling?: number; entropy_floor?: number };
+    thresholds?: { kl_ceiling?: number; repetition_ceiling?: number; entropy_floor?: number; entropy_floor_ratio?: number | null };
   }): Promise<StabilityEnvelopeJSON>;
   nullTest(body: {
     capture?: boolean;
@@ -774,6 +774,7 @@ export interface RuntimePlatonicService {
 
 export interface RuntimeCompilerService {
   distill(body: { selector: string; texts: string[]; labels?: number[]; domain?: "auto" | "code" | "trace" | "prose";
+    layer_band?: "all" | "middle" | "late"; layers?: number[];
     seed?: number; holdout_frac?: number; max_weights?: number; fidelity_threshold?: number }): Promise<CompileResponse>;
   backfill(name: string, body: { leaf_node_id?: string; max_nodes?: number }): Promise<BackfillReport>;
   divergence(body: { node_id: string; probe_name: string; mu?: number; sigma?: number;

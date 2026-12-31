@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from drowse import SamplingConfig
+from drowse.verify import EnvelopeThresholds
 from drowse.witness import WitnessError, replay_witness_bundle, xray
 from drowse.witness.audit import AuditStore
 from drowse.witness.capture import capture_loom
@@ -28,6 +29,21 @@ def test_xray(tiny_session: Any, tmp_path: Path) -> None:
     report = run_model_xray(tiny_session, checks=["steering_cliff"], max_tokens=2)
     assert report.checks["steering_cliff"]["status"] == "ok"
     assert verify_witness_bundle(report.seal(tmp_path / "cliff.zip")).status == "PASS"
+
+
+def test_legacy_steering_cliff_replay(tiny_session: Any, tmp_path: Path) -> None:
+    register_vectors(tiny_session, "signal")
+    report = run_model_xray(
+        tiny_session, checks=["bos_eos_bleed", "steering_cliff"], max_tokens=2,
+        envelope_thresholds=EnvelopeThresholds(entropy_floor=100, entropy_floor_ratio=None),
+    )
+    cliff = report.evidence.receipts[1]
+    assert cliff["result"]["collapse_alpha"] == 0
+    for trial in cliff["trials"]:
+        trial["thresholds"].pop("entropy_floor_ratio", None)
+    path = report.seal(tmp_path / "legacy-cliff.zip")
+    assert verify_witness_bundle(path).status == "PASS"
+    assert replay_witness_bundle(tiny_session, path).exact_match_rate == 1
 
 
 def test_planted_glitches(tiny_session: Any) -> None:

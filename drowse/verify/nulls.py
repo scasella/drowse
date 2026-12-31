@@ -187,6 +187,8 @@ class TemplateChoiceScorer:
     value: str | None = None
 
     def __call__(self, host: NullHost, steering: str | None) -> float:
+        if not self.template.contexts or not self.template.values:
+            raise NullArenaError("Template scoring requires contexts and values")
         if self.value is not None and self.value not in self.template.values:
             raise VerifyError("target value is absent from template")
         index = self.template.values.index(self.value) if self.value is not None else 0
@@ -290,6 +292,7 @@ def run_null_arena(
     if (
         type(n_nulls) is not int
         or n_nulls < 1
+        or type(alpha) not in (int, float)
         or not math.isfinite(alpha)
         or type(seed) is not int
         or not -(2**63) <= seed < 2**64

@@ -8,11 +8,26 @@ from drowse.errors import ManifoldArityError, WhitenerError
 from drowse.geometry.manifold import Manifold
 from drowse.geometry.whitener import LayerWhitener
 from drowse.store.templates import TemplateContext, TemplateFolder
-from drowse.verify import NullArenaError, TemplateChoiceScorer, run_null_arena
+from drowse.verify import NullArenaError, TemplateChoiceScorer, VerifyError, run_null_arena
 from drowse.verify.nulls import matched_nulls, resolve_target
 from tests.support.server import mock_session
 from tests.support.sessions import register_vectors
 from tests.support.whitener import synthetic_whitener
+
+
+def test_empty_template_inputs() -> None:
+    context = TemplateContext(({"role": "user", "content": "Count"},), "Answer [X]")
+    for template in (
+        TemplateFolder("word", "[X]", ("one", "two"), ()),
+        TemplateFolder("word", "[X]", (), (context,)),
+    ):
+        with pytest.raises(NullArenaError):
+            TemplateChoiceScorer(template)(mock_session(), None)
+
+
+def test_bool_alpha() -> None:
+    with pytest.raises(VerifyError, match="alpha"):
+        run_null_arena(mock_session(), "signal", scorer=lambda *_: 0.0, alpha=True)
 
 
 def test_requires_metric() -> None:

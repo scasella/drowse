@@ -209,8 +209,8 @@ def capture_null_arena(host: Any, selector: str, *, scorer: Any, **options: Any)
                 item=[p["prompt"] for p in recorder.panels],
             )
             if isinstance(scorer, TemplateChoiceScorer):
-                row["index"] = scorer.template.values.index(scorer.value) if scorer.value else 0
-            elif scorer.probe:
+                row["index"] = scorer.template.values.index(scorer.value) if scorer.value is not None else 0
+            elif getattr(scorer, "probe", None):
                 row["probe"] = scorer.probe
             recorder.append(row, steering)
             return value

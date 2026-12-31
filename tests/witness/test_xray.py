@@ -19,6 +19,13 @@ from tests.backends.test_gtkv_and_specs import mlx_decoder as mlx_decoder
 from tests.support.sessions import baseline_corpus, register_vectors
 
 
+def test_xray_bool_arguments(tiny_session: Any) -> None:
+    with pytest.raises(WitnessError):
+        run_model_xray(tiny_session, seed=True)
+    with pytest.raises(WitnessError):
+        run_model_xray(tiny_session, max_tokens=True)
+
+
 def test_xray(tiny_session: Any, tmp_path: Path) -> None:
     report = run_model_xray(tiny_session, max_tokens=2)
     assert list(report.checks) == list(CHECKS)
@@ -138,6 +145,17 @@ def test_colliding_head_bucket_and_invalid_heads() -> None:
     assert {row["token_id"] for row in anomalies if "near_duplicate" in row["flags"]} == {0, 2}
 
 
+@torch.inference_mode()
+def test_diagnostics_use_eager_model(tiny_session: Any) -> None:
+    host = SimpleNamespace(
+        model=SimpleNamespace(_orig_mod=tiny_session.model),
+        device=tiny_session.device,
+        tokenizer=tiny_session.tokenizer,
+    )
+    assert xray._bleed(host)["status"] == "ok"
+    assert xray._canaries(host)["batch_size"] == 2
+
+
 def test_bleed_boundaries(tiny_session: Any, monkeypatch: Any) -> None:
     tokenizer = tiny_session.tokenizer
     tokenizer.bos_token_id = tokenizer.eos_token_id
@@ -235,6 +253,6 @@ def test_mlx_xray_without_output_head(tmp_path: Path) -> None:
 import sys
 from drowse.witness.verifier import verify_witness_bundle
 assert verify_witness_bundle(sys.argv[1]).status == "PASS"
-assert not {"torch", "transformers", "mlx"} & sys.modules.keys()
+assert not {"torch", "transformers", "mlx", "drowse.verify"} & sys.modules.keys()
 """, str(path)], check=True)
         assert replay_witness_bundle(session, path).exact_match_rate == 1

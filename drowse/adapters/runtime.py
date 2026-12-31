@@ -42,6 +42,7 @@ class AdapterInfo(TypedDict):
     available_sites: list[str]
 
 
+# _install skips reinstallation only when the same Mount instances are still live.
 @dataclass(frozen=True, eq=False)
 class Mount:
     adapter: Adapter
@@ -82,7 +83,10 @@ class Mount:
             raise AdapterError("Expected nonnegative token indices")
         if (
             self.layers is not None
-            and not set(self.layers).issubset(info["available_layers"])
+            and (
+                any(type(layer) is not int for layer in self.layers)
+                or not set(self.layers).issubset(info["available_layers"])
+            )
             or self.sites is not None
             and not set(self.sites).issubset(info["available_sites"])
             or not self.selected()
@@ -247,7 +251,7 @@ class AdapterManager:
                     ids = kwargs.get("position_ids")
                     past = kwargs.get("cache", kwargs.get("past_key_values"))
                     offset = 0
-                    if ids is None and past is not None:
+                    if ids is None and past:
                         offset = past.get_seq_length() if hasattr(past, "get_seq_length") else past[0][0].shape[-2]
                     for hook in gated:
                         hook.offset = offset

@@ -68,7 +68,8 @@ class RegisterSidecar(nn.Module):
     def __init__(self, d_model: int, model_fingerprint: str, *, n_slots: int = 16,
                  d_mem: int = 256, n_registers: int = 10, dtype: torch.dtype = torch.float32):
         super().__init__()
-        if min(n_slots, d_mem, n_registers, d_model) < 1 or dtype not in (torch.float32, torch.bfloat16):
+        dimensions = (n_slots, d_mem, n_registers, d_model)
+        if any(type(n) is not int or n < 1 for n in dimensions) or dtype not in (torch.float32, torch.bfloat16):
             raise MemorySurgeryError("Invalid register dimensions or slot dtype")
         self.model_fingerprint = model_fingerprint
         # Re-create the same untrained writer on a receiving session without
@@ -95,14 +96,14 @@ class RegisterSidecar(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Read content by key and apply the low-rank residual to every position."""
-        attention = self.address(x.float()).softmax(-1)
+        attention = self.address(x.to(device=self.slots.device, dtype=torch.float32)).softmax(-1)
         memory = attention @ self.slots.float()
         regs = self.registers.expand(*x.shape[:-1], -1)
-        return x + self.readback(torch.cat((memory, regs), dim=-1)).to(x.dtype)
+        return x + self.readback(torch.cat((memory, regs), dim=-1)).to(x)
 
     @torch.no_grad()
     def ingest(self, x: torch.Tensor) -> None:
-        pooled = x.float().reshape(-1, x.shape[-1]).mean(0)
+        pooled = x.float().reshape(-1, x.shape[-1]).mean(0).to(self.slots.device)
         weights = self.address(pooled).softmax(-1).unsqueeze(1)
         self.slots.copy_(torch.lerp(self.slots.float(), self.value(pooled).expand_as(self.slots), weights))
         gate, value = self.write(pooled).chunk(2)

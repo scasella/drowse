@@ -64,6 +64,12 @@ def items() -> list[MultiFoilItem]:
     ]
 
 
+@pytest.mark.parametrize("seed", [True, 1.5])
+def test_invalid_bootstrap_seed(seed: Any) -> None:
+    with pytest.raises(CounterbalancedSpecError, match="seed"):
+        evaluate_multi_foil(panel_session("track"), items(), seed=seed)
+
+
 def test_multi_foil_and_family_inference() -> None:
     host = panel_session("track")
     result = evaluate_multi_foil(host, items())

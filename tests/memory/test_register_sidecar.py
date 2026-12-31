@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -7,6 +9,27 @@ import torch
 from drowse import SamplingConfig
 from drowse.errors import MemorySurgeryError
 from drowse.memory.register_sidecar import RegisterSidecar
+
+
+def test_memory_import_defers_transplant() -> None:
+    subprocess.run(
+        [sys.executable, "-c", """
+import sys
+import drowse.memory as memory
+assert "drowse.memory.transplant" not in sys.modules
+from drowse.memory import StateTransplantSpec, run_state_transplant
+assert StateTransplantSpec is memory.transplant.StateTransplantSpec
+assert run_state_transplant is memory.transplant.run_state_transplant
+"""],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("field", ["n_slots", "d_mem", "n_registers", "d_model"])
+def test_bool_dimensions(field: str) -> None:
+    dimensions: dict[str, Any] = {"d_model": 32, field: True}
+    with pytest.raises(MemorySurgeryError):
+        RegisterSidecar(model_fingerprint="test", **dimensions)
 
 
 @pytest.mark.parametrize("slots", [16, 32])

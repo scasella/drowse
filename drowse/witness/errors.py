@@ -9,9 +9,9 @@ class WitnessError(RequestError):
 
 class AuditDenied(WitnessError):
     def user_message(self) -> tuple[int, str]:
-        return 403, str(self)
+        return 403, str(self) or self.__class__.__name__
 
 
 class WitnessConflict(WitnessError):
     def user_message(self) -> tuple[int, str]:
-        return 409, str(self)
+        return 409, str(self) or self.__class__.__name__

@@ -61,6 +61,12 @@ def test_merge_parity(tiny_session: Any, tmp_path: Path, mlx: bool, rs: bool, sc
     assert torch.equal(host.model(input_ids=ids).logits, base)
 
 
+def test_null_peft_patterns(cartridge: Path) -> None:
+    cfg = cartridge / "adapter_config.json"
+    cfg.write_text(json.dumps(dict(json.loads(cfg.read_text()), rank_pattern=None, alpha_pattern=None)))
+    assert load_adapter(cartridge).factors[3, "o_proj"].scale == 1.5
+
+
 def test_hash_and_atomic_failure(tiny_session: Any, cartridge: Path, tmp_path: Path) -> None:
     mounted = tiny_session.adapters.load(cartridge)
     cfg = cartridge / "adapter_config.json"
@@ -131,6 +137,7 @@ def test_legacy_tuple_position_offset(tiny_session: Any, cartridge: Path, monkey
     kv = torch.zeros(1, 1, 4, 8)
     actual = model(input_ids=ids, past_key_values=((kv, kv),)).logits
     assert not torch.equal(base, actual)
+    assert torch.equal(base, model(input_ids=ids, past_key_values=()).logits)
     tiny_session.adapters.update("alpha", positions=None)
     assert torch.equal(actual, forward(input_ids=ids).logits)
 

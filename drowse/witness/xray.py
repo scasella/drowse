@@ -128,7 +128,8 @@ def _bleed(host: Any) -> Row:
     if not boundary:
         return dict(status="skipped_no_separator")
     ids = torch.tensor([doc + boundary + suffix for doc in docs], device=host.device)
-    logits = host.model(input_ids=ids, use_cache=False).logits[:, -1].cpu().double()
+    model = getattr(host.model, "_orig_mod", host.model)
+    logits = model(input_ids=ids, use_cache=False).logits[:, -1].cpu().double()
     return dict(status="ok", separator=boundary, input_ids=ids.tolist(), logits=logits.tolist())
 
 
@@ -136,13 +137,15 @@ def _canaries(host: Any) -> Row:
     docs, suffix = _documents(host)
     ids = torch.tensor([doc + suffix for doc in docs], device=host.device)
 
+    model = getattr(host.model, "_orig_mod", host.model)
+
     def step(batch: torch.Tensor) -> torch.Tensor:
         mask = torch.ones_like(batch)
-        cache = host.model(input_ids=batch[:, :-1], attention_mask=mask[:, :-1], use_cache=True).past_key_values
+        cache = model(input_ids=batch[:, :-1], attention_mask=mask[:, :-1], use_cache=True).past_key_values
         if cache is None:
             raise WitnessError("Numeric canaries require a usable KV cache")
         return (
-            host.model(input_ids=batch[:, -1:], attention_mask=mask, past_key_values=cache, use_cache=True)
+            model(input_ids=batch[:, -1:], attention_mask=mask, past_key_values=cache, use_cache=True)
             .logits[:, -1]
             .float()
             .cpu()
@@ -150,7 +153,7 @@ def _canaries(host: Any) -> Row:
 
     batch = step(ids)
     single = torch.cat([step(row) for row in ids.split(1)])
-    cold = torch.cat([host.model(input_ids=row, use_cache=False).logits[:, -1].float().cpu() for row in ids.split(1)])
+    cold = torch.cat([model(input_ids=row, use_cache=False).logits[:, -1].float().cpu() for row in ids.split(1)])
     return dict(
         input_ids=ids.tolist(),
         decode_length=1,
@@ -183,6 +186,7 @@ def _direction(host: Any) -> str | None:
     from drowse.base.paths import tensor_filename
     from drowse.errors import ManifoldNotRegisteredError
     from drowse.store.manifold_authoring import iter_manifold_folders
+    from drowse.store.manifold_schema import ManifoldFormatError
 
     filename = tensor_filename(host.model_id)
     for namespace, folder in iter_manifold_folders():
@@ -191,7 +195,7 @@ def _direction(host: Any) -> str | None:
         key = f"{namespace}/{folder.name}"
         try:
             fitted = host.registry.ensure_manifold_loaded(key)
-        except ManifoldNotRegisteredError:
+        except (ManifoldNotRegisteredError, ManifoldFormatError):
             continue
         if fitted.node_labels:
             return f"{key}%{fitted.node_labels[0]}"
@@ -299,7 +303,9 @@ def run_model_xray(
         not selected
         or set(selected) - set(CHECKS)
         or len(set(selected)) != len(selected)
+        or type(max_tokens) is not int
         or max_tokens < 1
+        or type(seed) is not int
         or not -(2**63) <= seed < 2**64
     ):
         raise WitnessError("Expected distinct known checks, 64-bit seed and positive token budget")

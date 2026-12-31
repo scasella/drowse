@@ -44,8 +44,9 @@ class EnvelopeThresholds:
     entropy_floor_ratio: float | None = 0.4
 
     def __post_init__(self) -> None:
+        limits = (self.kl_ceiling, self.repetition_ceiling, self.entropy_floor)
         if (
-            not all(map(math.isfinite, (self.kl_ceiling, self.repetition_ceiling, self.entropy_floor)))
+            any(type(v) not in (int, float) or not math.isfinite(v) for v in limits)
             or self.kl_ceiling <= 0
             or not 0 < self.repetition_ceiling <= 1
             or self.entropy_floor <= 0
@@ -123,9 +124,10 @@ def _forward(
         for i, read in reads.items():
             handle = host.layers[i].register_forward_hook(partial(capture, read=read))
             stack.callback(handle.remove)
-        keep = logits_keep_kwarg(host.model)
+        model = getattr(host.model, "_orig_mod", host.model)
+        keep = logits_keep_kwarg(model)
         kwargs = {keep: n} if keep else {}
-        logits = host.model(input_ids=ids, use_cache=False, **kwargs).logits[0, -n:].float().cpu()
+        logits = model(input_ids=ids, use_cache=False, **kwargs).logits[0, -n:].float().cpu()
     # Sharded layers can produce projections on different devices.
     return logits, torch.stack([p.to(ids.device) for p in projections]).mean(0).cpu() if projections else None
 
@@ -257,9 +259,10 @@ def evaluate_stability_envelope(
         or not prompts
         or isinstance(prompts, str)
         or not all(map(nonblank, prompts))
+        or type(max_new_tokens) is not int
         or max_new_tokens < 1
         or not alphas
-        or not all(map(math.isfinite, alphas))
+        or any(type(a) not in (int, float) or not math.isfinite(a) for a in alphas)
     ):
         raise InvalidEnvelopeError("supply a selector, nonblank prompts, finite alphas and a positive token count")
     config = sampling or SamplingConfig()

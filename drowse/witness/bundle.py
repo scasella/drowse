@@ -10,7 +10,7 @@ import re
 import stat
 import tempfile
 import zipfile
-from copy import copy
+from copy import copy, deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,18 +81,44 @@ class SplitLockbox:
         return set(self.eval_hashes).intersection(self.dev_hashes + self.excluded_hashes)
 
 
+def _receipt_rows(rows: Iterable[object]) -> Iterable[Row]:
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("trials", []), (list, tuple)):
+            raise WitnessError("Expected receipt objects and an array of trials")
+        yield row
+        yield from _receipt_rows(row.get("trials", []))
+
+
+def validate_programs(rows: Iterable[Row], programs: dict[str, str]) -> None:
+    refs = set()
+    for row in _receipt_rows(rows):
+        if row.get("steering"):
+            digest = row.get("program_sha256")
+            if not isinstance(digest, str) or digest not in programs:
+                raise WitnessError("Missing program for steered receipt")
+            refs.add(digest)
+        elif "program_sha256" in row:
+            raise WitnessError("Unsteered receipt references a program")
+    if refs != programs.keys():
+        raise WitnessError("Unreferenced program in witness")
+
+
 def evaluation_items(rows: Iterable[Row]) -> Iterable[Any]:
     """Cover each original item and each individual prompt, including nested batteries."""
-    for row in rows:
+    for row in _receipt_rows(rows):
         if not any(row.get(k) is not None for k in ("item", "prompt", "item_id")):
             raise WitnessError("A receipt needs an item or prompt")
         for key in ("item", "prompt", "item_id"):
             if row.get(key) is not None:
                 yield row[key]
                 break
-        for panel in row.get("panels", []):
+        panels = row.get("panels", [])
+        if not isinstance(panels, (list, tuple)):
+            raise WitnessError("Expected an array of panels")
+        for panel in panels:
+            if not isinstance(panel, dict) or "prompt" not in panel:
+                raise WitnessError("A panel needs a prompt")
             yield panel["prompt"]
-        yield from evaluation_items(row.get("trials", []))
 
 
 @dataclass
@@ -195,7 +221,7 @@ def bundle_bytes(
 ) -> bytes:
     from .metrics import recompute
 
-    rows = [dict(row) for row in receipts]
+    rows = list(receipts)
     if protocol not in PROTOCOLS or not rows:
         raise WitnessError("Expected a known protocol and nonempty receipts")
     lock = split_lockbox if isinstance(split_lockbox, SplitLockbox) else SplitLockbox(**(split_lockbox or {}))
@@ -205,15 +231,17 @@ def bundle_bytes(
         raw = program if isinstance(program, str) else program.to_json()
         digest = sha256(raw.encode())
         texts[digest] = raw
-        for row in rows:
-            row.setdefault("program_sha256", digest)
+        # Apply the default to steered trials without modifying the caller's receipts.
+        rows = deepcopy(rows)
+        for row in _receipt_rows(rows):
+            if row.get("steering"):
+                row.setdefault("program_sha256", digest)
+    validate_programs(rows, texts)
     files = {"program.json": b"null"}
     for index, (digest, text) in enumerate(texts.items()):
         if digest != sha256(text.encode()) or not isinstance(decode(text.encode()), dict):
             raise WitnessError("Invalid program")
         files[f"program-{digest}.json" if index else "program.json"] = text.encode()
-    if any(row.get("steering") and row.get("program_sha256") not in texts for row in rows):
-        raise WitnessError("Missing program for steered receipt")
     metrics = recompute(protocol, rows)
     files["claims.json"] = canonical({"summary": {**metrics, **(summary or {})}, "claims": list(claims)})
     files["receipts.jsonl"] = b"".join(canonical(row) + b"\n" for row in rows)

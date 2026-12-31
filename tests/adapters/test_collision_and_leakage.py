@@ -16,6 +16,28 @@ from tests.adapters.conftest import write_adapter
 from tests.support.sessions import forward_logits
 
 
+@pytest.mark.parametrize("invalid", [True, 1.0])
+def test_integer_filters(tiny_session: Any, tmp_path: Path, invalid: Any) -> None:
+    tiny_session.adapters.load(write_adapter(tmp_path / "one", layers=(1,)))
+    with pytest.raises(AdapterError, match="filter"):
+        tiny_session.adapters.update("one", layers=(invalid,))
+    with pytest.raises(AdapterError, match="top_k"):
+        scan_token_collisions(tiny_session, "abc", adapter_new="one", top_k=invalid)
+    with pytest.raises(AdapterError, match="positions"):
+        preview_collision_repair(
+            tiny_session, "abc", adapter_new="one", mode="mask_positions", collision_positions=[1, invalid]
+        )
+
+
+def test_matrix_shape_errors(tiny_session: Any, cartridge: Path) -> None:
+    tiny_session.adapters.load(cartridge)
+    v, x = torch.eye(32)[:, :1], torch.eye(32)[:2]
+    with pytest.raises(AdapterError, match="basis columns"):
+        measure_nullspace_leakage(tiny_session, "alpha", protected_basis_V=v.T, heldout_activations_X=x)
+    with pytest.raises(AdapterError, match="activation rows"):
+        measure_nullspace_leakage(tiny_session, "alpha", protected_basis_V=v, heldout_activations_X=x.T)
+
+
 def test_capture_base_subspace(tiny_session: Any, tmp_path: Path) -> None:
     host = tiny_session
     host.adapters.load(write_adapter(tmp_path / "multi", layers=(1, 3)), scale=25.0)

@@ -34,7 +34,7 @@ class AuditStore:
     def __init__(self, root: Path):
         self.root = root
         self._lock = RLock()
-        self._tickets: dict[str, AuditTicket] = {}
+        self._tickets: dict[str, tuple[AuditTicket, bool]] = {}  # ticket and whether it requires a snapshot
         self._runs: dict[str, tuple[Evidence, int]] = {}
         self._snapshots: dict[str, bytes] = {}
 
@@ -103,34 +103,41 @@ class AuditStore:
         ticket = AuditTicket(TOKEN_PREFIX + secrets.token_urlsafe(32), digest, revision)
         with self._lock:
             if data is not None:
+                self._snapshots.pop(digest, None)
                 self._snapshots[digest] = data
                 while sum(map(len, self._snapshots.values())) > MAX_BYTES or len(self._snapshots) > 32:
                     self._snapshots.pop(next(iter(self._snapshots)))
-            self._tickets[ticket.audit_id] = ticket
+            self._tickets[ticket.audit_id] = ticket, data is not None
             if len(self._tickets) > 1024:
                 self._tickets.pop(next(iter(self._tickets)))
         return ticket
 
     def has_ticket(self, audit_id: str) -> bool:
         with self._lock:
-            ticket = self._tickets.get(audit_id)
-            return ticket is not None and (
-                ticket.bundle_sha256 in self._snapshots
-                or (ticket.workspace_revision is None and self.path(ticket.bundle_sha256).is_file())
-            )
+            entry = self._tickets.get(audit_id)
+            if entry is None:
+                return False
+            ticket, snapshot = entry
+            if snapshot:
+                return ticket.bundle_sha256 in self._snapshots
+            return self.path(ticket.bundle_sha256).is_file()
 
     def resolve(self, audit_id: str, revision: int) -> tuple[AuditTicket, bytes]:
         with self._lock:
-            ticket = self._tickets.get(audit_id)
-            if ticket is None:
+            entry = self._tickets.get(audit_id)
+            if entry is None:
                 raise AuditDenied("Unknown or expired audit ticket")
+            ticket, snapshot = entry
             if ticket.workspace_revision is not None and revision != ticket.workspace_revision:
                 raise WitnessConflict("Workspace revision changed")
-            data = self._snapshots.get(ticket.bundle_sha256)
-            if data is not None:
+            if snapshot:
+                data = self._snapshots.pop(ticket.bundle_sha256, None)
+                if data is None:
+                    if ticket.workspace_revision is not None:
+                        raise AuditDenied("Workspace snapshot expired")
+                    raise AuditDenied("Snapshot expired")
+                self._snapshots[ticket.bundle_sha256] = data
                 return ticket, data
-            if ticket.workspace_revision is not None:
-                raise AuditDenied("Workspace snapshot expired")
         return ticket, self._read(ticket.bundle_sha256)
 
     def _mac(self, record: Row) -> str:

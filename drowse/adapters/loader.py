@@ -40,7 +40,7 @@ class Adapter:
 
 
 def _pattern(config: dict[str, Any], field: str, module: str, default: Any) -> Any:
-    for pattern, value in config.get(field, {}).items():
+    for pattern, value in (config.get(field) or {}).items():
         if re.search(rf"(?:^|\.){pattern}$", module):
             return value
     return default

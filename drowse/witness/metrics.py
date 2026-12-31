@@ -70,11 +70,14 @@ def crossed(rows: list[Row]) -> Row:
 
 
 def multi(rows: list[Row]) -> Row:
-    if type(rows[0]["seed"]) is not int:
-        raise WitnessError("Expected an integer bootstrap seed")
+    seed, draws = rows[0].get("seed"), rows[0].get("n_bootstrap")
     groups: dict[str, list[float]] = defaultdict(list)
     effects, hits = [], []
     for row in rows:
+        if type(row.get("seed")) is not int or row["seed"] != seed:
+            raise WitnessError("Expected a uniform integer bootstrap seed")
+        if type(row.get("n_bootstrap")) is not int or row["n_bootstrap"] != draws:
+            raise WitnessError("Expected a uniform integer bootstrap count")
         item = row["item"]
         values = item["candidates"]
         auth = values.index(item["authoritative_value"])
@@ -91,10 +94,9 @@ def multi(rows: list[Row]) -> Row:
     totals = list(map(math.fsum, groups.values()))
     counts = list(map(len, groups.values()))
     n = len(groups)
-    draws = rows[0]["n_bootstrap"]
     if type(draws) is not int or not 1 <= draws <= 1_000_000 or n * draws > 20_000_000:
         raise WitnessError("Bootstrap exceeds verification budget")
-    rng = random.Random(rows[0]["seed"])
+    rng = random.Random(seed)
     boot = []
     for _ in range(draws):
         indices = rng.choices(range(n), k=n)
@@ -129,10 +131,14 @@ def arm_score(row: Row) -> float:
             if "index" in row and row["index"] >= len(p):
                 raise WitnessError("Choice index out of bounds")
             scores.append(p[row["index"]] if "index" in row else p[0] - p[1])
+    if not scores:
+        raise WitnessError("Expected at least one panel per arm")
     return fmean(scores)
 
 
 def arena(rows: list[Row]) -> Row:
+    if len(rows) < 3:
+        raise WitnessError("Expected a baseline, a target and at least one null arm")
     base, target, *controls = map(arm_score, rows)
     delta = target - base
     nulls = [x - base for x in controls]
@@ -428,21 +434,29 @@ def xray_metrics(rows: list[Row]) -> Row:
 def recompute(protocol: str, rows: list[Row]) -> Row:
     if not rows:
         raise WitnessError("Empty witness")
-    if protocol == "custom":
-        result: Row = {"n_items": len(rows)}
-        if any("score" in row for row in rows):
-            result["mean"] = fmean(number(row["score"]) for row in rows)
-        scores: dict[str, list[float]] = defaultdict(list)
-        for row in rows:
-            for key, value in row.get("scores", {}).items():
-                scores[key].append(number(value))
-        if scores:
-            result["means"] = {k: fmean(v) for k, v in scores.items()}
-        return result
-    return {
-        "envelope": envelope,
-        "null_arena": arena,
-        "crossed_s4": crossed,
-        "multi_foil": multi,
-        "xray": xray_metrics,
-    }[protocol](rows)
+    try:
+        return {
+            "custom": _custom,
+            "envelope": envelope,
+            "null_arena": arena,
+            "crossed_s4": crossed,
+            "multi_foil": multi,
+            "xray": xray_metrics,
+        }[protocol](rows)
+    except WitnessError:
+        raise
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, ArithmeticError) as exc:
+        raise WitnessError(f"Invalid or missing {protocol} observations") from exc
+
+
+def _custom(rows: list[Row]) -> Row:
+    result: Row = {"n_items": len(rows)}
+    if any("score" in row for row in rows):
+        result["mean"] = fmean(number(row["score"]) for row in rows)
+    scores: dict[str, list[float]] = defaultdict(list)
+    for row in rows:
+        for key, value in row.get("scores", {}).items():
+            scores[key].append(number(value))
+    if scores:
+        result["means"] = {k: fmean(v) for k, v in scores.items()}
+    return result

@@ -13,7 +13,7 @@ import pytest
 from drowse import SamplingConfig
 from drowse.verify import CrossedS4Item, MultiFoilItem, PromptMarginScorer
 from drowse.witness import SplitLockbox, replay_witness_bundle, seal_witness_bundle, verify_witness_bundle
-from drowse.witness.bundle import inventory, read_members
+from drowse.witness.bundle import bundle_bytes, inventory, read_members, sha256
 from drowse.witness.capture import capture_counterbalanced, capture_envelope, capture_null_arena
 from drowse.witness.errors import WitnessError
 from tests.support.sessions import register_vectors
@@ -113,12 +113,85 @@ def test_lockbox_claims_and_offline(tmp_path: Path) -> None:
             """import sys
 from drowse.witness.verifier import verify_witness_bundle
 assert verify_witness_bundle(sys.argv[1]).status == "PASS"
-assert "torch" not in sys.modules and "transformers" not in sys.modules
+assert not {"torch", "transformers", "mlx", "drowse.verify"} & sys.modules.keys()
 """,
             str(path),
         ],
         check=True,
     )
+
+
+@pytest.mark.parametrize(
+    ("protocol", "receipts"),
+    [
+        ("envelope", [dict(prompt="hi")]),
+        ("crossed_s4", [dict(item_id=1, panels=[])]),
+        ("multi_foil", [dict(item_id=1, seed=1, n_bootstrap=1)]),
+        ("null_arena", [dict(item_id=1, panels=[])] * 3),
+        ("null_arena", [dict(item_id=1, panels=[dict(prompt="hi", probabilities=[0.5, 0.5])])] * 2),
+        ("custom", [dict(item_id=1, panels=[{}])]),
+    ],
+)
+def test_malformed_receipts(tmp_path: Path, protocol: str, receipts: list[dict[str, Any]]) -> None:
+    path = tmp_path / "invalid.zip"
+    with pytest.raises(WitnessError):
+        seal_witness_bundle(path, protocol=protocol, receipts=receipts)
+    assert not path.exists()
+
+
+def test_uniform_bootstrap_settings() -> None:
+    panel = dict(prompt="hi", probabilities=[0.6, 0.2, 0.2])
+    item = dict(candidates=["a", "b", "c"], authoritative_value="a", entity_family="letters")
+    row = dict(item=item, panels=[panel] * 4, seed=1, n_bootstrap=1)
+    for field in ("seed", "n_bootstrap"):
+        for value in (True, 2):
+            with pytest.raises(WitnessError, match="uniform"):
+                bundle_bytes(protocol="multi_foil", receipts=[row, {**row, field: value}])
+
+
+def test_seal_program_references() -> None:
+    digest = sha256(b"{}")
+    programs = {digest: "{}"}
+    base = dict(item_id=1)
+    steered = dict(item_id=2, steering="signal", program_sha256=digest)
+    for row in (base, dict(base, program_sha256=digest), dict(base, trials=[dict(base, program_sha256=digest)])):
+        with pytest.raises(WitnessError):
+            bundle_bytes(protocol="custom", receipts=[row], programs=programs)
+    rows = [dict(base, trials=[steered])]
+    with pytest.raises(WitnessError, match="Missing program"):
+        bundle_bytes(protocol="custom", receipts=rows)
+    raw = bundle_bytes(protocol="custom", receipts=rows, programs=programs)
+    assert verify_witness_bundle(raw).status == "PASS"
+
+
+def test_callable_scorer(tiny_session: Any, tmp_path: Path) -> None:
+    register_vectors(tiny_session, "signal")
+
+    def score(host: Any, steering: str | None) -> float:
+        return PromptMarginScorer(["Hi"], "yes", "no")(host, steering)
+
+    _, evidence = capture_null_arena(tiny_session, "signal", scorer=score, n_nulls=1)
+    assert verify_witness_bundle(evidence.seal(tmp_path / "custom-scorer.zip")).status == "PASS"
+
+
+def test_uploaded_snapshot_eviction(tmp_path: Path) -> None:
+    from drowse.witness import AuditDenied
+    from drowse.witness.audit import AuditStore
+
+    store = AuditStore(tmp_path)
+    uploads = [bundle_bytes(protocol="custom", receipts=[dict(item_id=i)]) for i in range(33)]
+    tickets = [store.open_uploaded(raw) for raw in uploads[:32]]
+    store.open_uploaded(uploads[0])
+    store.open_uploaded(uploads[32])
+    assert store.resolve(tickets[0].audit_id, 0)[1] == uploads[0]
+    expired = tickets[1]
+    store.path(expired.bundle_sha256).write_bytes(uploads[1])
+    assert not store.has_ticket(expired.audit_id)
+    with pytest.raises(AuditDenied) as error:
+        store.resolve(expired.audit_id, 0)
+    assert error.value.user_message() == (403, "Snapshot expired")
+    disk = store.open(digest=expired.bundle_sha256)
+    assert store.resolve(disk.audit_id, 0)[1] == uploads[1]
 
 
 def test_digest_bound_program_and_stale_direction(tmp_path: Path, tiny_session: Any) -> None:

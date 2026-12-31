@@ -17,9 +17,9 @@ import numpy as np
 import torch
 from typing_extensions import TypedDict
 
-from drowse.backends.mlx_backend import _Wrapper
+from drowse.backends.mlx_backend import ModuleWrapper
 from drowse.errors import DrowseError, MemorySurgeryError, UnsupportedBlockError
-from drowse.generation.decode import GenerationConfig, GenerationState, _sampler_candidates, generate_steered
+from drowse.generation.decode import GenerationConfig, GenerationState, generate_steered, sampler_candidates
 from drowse.memory.lineage import TokenInput, token_ids
 from drowse.model.anatomy import Anatomy, Mixer, model_anatomy
 from drowse.model.chat import logits_keep_kwarg
@@ -192,7 +192,7 @@ def _mlx_wrap(stack: ExitStack, target: _Target, kind: str, length: int, apply: 
 
     def install(attr: str, hook: Any) -> None:
         original = getattr(attn, attr)
-        setattr(attn, attr, _Wrapper(original, hook))
+        setattr(attn, attr, ModuleWrapper(original, hook))
         stack.callback(setattr, attn, attr, original)
 
     # MLX does not expose strides. Only square norms need the adapted
@@ -238,7 +238,7 @@ def _mlx_chunk(model: Any, cache: Any, ids: torch.Tensor, offset: int, *, keep: 
     with ExitStack() as stack:
         # Wrap the adapted projection, so the donor already includes its LoRA update.
         for adapter in getattr(model, "overlays", ()):
-            backend._overlay(stack, adapter, offset)
+            backend.apply_adapter_overlay(stack, adapter, offset)
         if span is not None and offset + length > span.start:
             start = max(offset, span.start)
             local = slice(start - offset, length)
@@ -319,7 +319,7 @@ def _mlx_continue(host: Any, model: Any, cache: Any, tail: torch.Tensor, offset:
         if row.ndim != 1 or len(row) < 2 or not torch.isfinite(row).all():
             raise MemorySurgeryError("Invalid MLX decision logits")
         logits.append(row)
-        token, _ = _sampler_candidates(row[None], config, 1)
+        token, _ = sampler_candidates(row[None], config, 1)
         if int(token) in eos:
             break
         tokens.append(int(token))
@@ -465,14 +465,15 @@ def _errors(targets: list[_Target], queries: dict[int, torch.Tensor], span: slic
     isotropic, projected = [], []
     for target in targets:
         mix, layer = target.mixer, target.layer
-        isotropic.append((target.tensor(state[1][layer, "K"]) - target.tensor(donor[1][layer, "K"])).flatten())
+        key_diff = target.tensor(state[1][layer, "K"]) - target.tensor(donor[1][layer, "K"])
+        isotropic.append(key_diff.flatten().cpu())
         heads = [h for h in range(mix.n_heads) if mix.kv_head(h) in target.heads]
         groups = [mix.kv_head(h) for h in heads]
         keys = _attention_rows(state[0], target, span, "K")[groups].float()
         reference = _attention_rows(donor[0], target, span, "K")[groups].float()
         scale = mix.scale if isinstance(mix, _MLXMixer) else getattr(mix.module, "scaling", mix.head_dim ** -0.5)
         diff = ((keys - reference) * queries[layer][heads, None]).sum(-1) * scale
-        projected.append((diff - diff.mean(-1, keepdim=True)).flatten())
+        projected.append((diff - diff.mean(-1, keepdim=True)).flatten().cpu())
     if not targets:
         return None, None
     return float(torch.cat(isotropic).square().mean()), float(torch.cat(projected).square().mean())
@@ -531,9 +532,10 @@ def run_state_transplant(host: Any, donor_input: TokenInput, recipient_input: To
                     attention, delta)
 
 
-def _run(host: Any, model: Any, donor_input: TokenInput, recipient_input: TokenInput,
-         spec: StateTransplantSpec, decision_cue_token: int | str | None, max_new_tokens: int,
-         attention: list[_Target], delta: list[_Target]) -> TransplantResult:
+def _resolve_cue_and_span(
+    host: Any, donor_input: TokenInput, recipient_input: TokenInput, spec: StateTransplantSpec,
+    decision_cue_token: int | str | None, max_new_tokens: int,
+) -> tuple[torch.Tensor, torch.Tensor, slice]:
     left, right = token_ids(host, donor_input), token_ids(host, recipient_input)
     if decision_cue_token is not None:
         if type(decision_cue_token) is int:
@@ -556,6 +558,56 @@ def _run(host: Any, model: Any, donor_input: TokenInput, recipient_input: TokenI
     if not 0 <= start < stop <= end <= limit or max_new_tokens < 1:
         raise MemorySurgeryError("Span and followers must precede the final query and decode at least one token")
     span = slice(start, end)
+    return left, right, span
+
+
+def _swap_arm_state(
+    name: str, spec: StateTransplantSpec, model: Any, right: torch.Tensor, span: slice,
+    attention: list[_Target], delta: list[_Target], donor: tuple[Any, Rows],
+    recipient: tuple[Any, Rows], recurrent_source: Any,
+) -> tuple[Any, Rows]:
+    factorial = spec.component == "factorial"
+    swap_kv = name in ("S_10", "S_11", "pre_rope_K", "V", "full_KV")
+    swap_delta = name in ("S_01", "S_11", "deltanet_recurrent", "deltanet_conv")
+    kinds = {"pre_rope_K": ("K",), "V": ("V",)}.get(name, ("K", "V"))
+    if swap_kv and spec.write_mask_before and not factorial:
+        patches = {key: value for key, value in donor[1].items() if key[1] in kinds}
+        return _prefill(model, right[:, :span.stop], attention, span, patches)
+
+    # Factorial arms must hold *all* other boundary states fixed.
+    # A live K/V write here would contaminate downstream recurrence.
+    cache, rows = copy.deepcopy(recipient[0]), dict(recipient[1])
+    if swap_kv:
+        for t in attention:
+            for kind in kinds:
+                if isinstance(t.mixer, _MLXMixer):
+                    # Assign on the owning buffer. MLX slices are not writable views.
+                    dst = _mlx_buffer(cache, t, span, kind)
+                    src = _mlx_buffer(donor[0], t, span, kind)
+                    if t.all_heads:
+                        dst[:, :, span, :] = src[:, :, span, :]
+                    else:
+                        for head in t.heads:
+                            dst[:, head, span, :] = src[:, head, span, :]
+                else:
+                    dst = _attention_rows(cache, t, span, kind)
+                    dst[t.heads] = _attention_rows(donor[0], t, span, kind)[t.heads]
+                rows[t.layer, kind] = donor[1][t.layer, kind]
+    if swap_delta:
+        for t in delta:
+            for kind in ("recurrent", "conv"):
+                if factorial or name == f"deltanet_{kind}":
+                    _copy_delta(cache, recurrent_source, t, kind)
+    return cache, rows
+
+
+def _run(host: Any, model: Any, donor_input: TokenInput, recipient_input: TokenInput,
+         spec: StateTransplantSpec, decision_cue_token: int | str | None, max_new_tokens: int,
+         attention: list[_Target], delta: list[_Target]) -> TransplantResult:
+    left, right, span = _resolve_cue_and_span(
+        host, donor_input, recipient_input, spec, decision_cue_token, max_new_tokens
+    )
+    start, end = span.start, span.stop
     donor = _prefill(model, left[:, :end], attention, span)
     recipient = _prefill(model, right[:, :end], attention, span)
     recurrent_source = donor[0]
@@ -582,44 +634,15 @@ def _run(host: Any, model: Any, donor_input: TokenInput, recipient_input: TokenI
     factorial = spec.component == "factorial"
     modes = ["S_00", "S_10", "S_01", "S_11"] if factorial else ["S_00", spec.component]
     for name in modes:
-        swap_kv = name in ("S_10", "S_11", "pre_rope_K", "V", "full_KV")
-        swap_delta = name in ("S_01", "S_11", "deltanet_recurrent", "deltanet_conv")
-        kinds = {"pre_rope_K": ("K",), "V": ("V",)}.get(name, ("K", "V"))
-        cache, rows = recipient
-        if swap_kv and spec.write_mask_before and not factorial:
-            patches = {key: value for key, value in donor[1].items() if key[1] in kinds}
-            cache, rows = _prefill(model, right[:, :end], attention, span, patches)
-        elif swap_kv or swap_delta:
-            # Factorial arms must hold *all* other boundary states fixed.
-            # A live K/V write here would contaminate downstream recurrence.
-            cache, rows = copy.deepcopy(cache), dict(rows)
-            if swap_kv:
-                for t in attention:
-                    for kind in kinds:
-                        if isinstance(t.mixer, _MLXMixer):
-                            # Assign on the owning buffer. MLX slices are not writable views.
-                            dst = _mlx_buffer(cache, t, span, kind)
-                            src = _mlx_buffer(donor[0], t, span, kind)
-                            if t.all_heads:
-                                dst[:, :, span, :] = src[:, :, span, :]
-                            else:
-                                for head in t.heads:
-                                    dst[:, head, span, :] = src[:, head, span, :]
-                        else:
-                            dst = _attention_rows(cache, t, span, kind)
-                            dst[t.heads] = _attention_rows(donor[0], t, span, kind)[t.heads]
-                        rows[t.layer, kind] = donor[1][t.layer, kind]
-            if swap_delta:
-                for t in delta:
-                    for kind in ("recurrent", "conv"):
-                        if factorial or name == f"deltanet_{kind}":
-                            _copy_delta(cache, recurrent_source, t, kind)
         if name == "S_00":
             mse, error = base_metrics
             tokens, logits = base_tokens, baseline
         else:
-            mse, error = _errors(attention, queries, span, (cache, rows), donor)
-            tokens, logits = decode(cache, right)
+            state = _swap_arm_state(
+                name, spec, model, right, span, attention, delta, donor, recipient, recurrent_source
+            )
+            mse, error = _errors(attention, queries, span, state, donor)
+            tokens, logits = decode(state[0], right)
         common = min(len(reference), len(logits))
         arms[name] = TransplantArm(
             token_ids=tokens, text=host.tokenizer.decode(tokens),

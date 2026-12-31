@@ -221,6 +221,8 @@ def evaluate_multi_foil(
     """
     if not items or type(n_bootstrap) is not int or n_bootstrap < 1:
         raise CounterbalancedSpecError("supply at least one item and a positive bootstrap count")
+    if type(seed) is not int:
+        raise CounterbalancedSpecError("Expected an integer bootstrap seed")
     clusters: dict[str, list[float]] = defaultdict(list)
     ungated: list[float] = []
     recalls: list[bool] = []

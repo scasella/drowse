@@ -92,6 +92,26 @@ def test_tiny_envelope(tiny_session: Any) -> None:
         evaluate_stability_envelope(tiny_session, "signal", ["Hello"], [0.1])
 
 
+def test_transient_reads_use_eager_model(tiny_session: Any) -> None:
+    from types import SimpleNamespace
+
+    host: Any = SimpleNamespace(model=SimpleNamespace(_orig_mod=tiny_session.model), layers=tiny_session.layers)
+    read = torch.ones_like(tiny_session.layer_means[1])
+    logits, scores = envelope._forward(host, torch.tensor([[1, 2, 3]]), 2, {1: read})
+    assert logits.shape[0] == 2
+    assert scores is not None and scores.shape == (2,)
+
+
+def test_bool_limits_and_sweep(tiny_session: Any) -> None:
+    for field in ("kl_ceiling", "repetition_ceiling", "entropy_floor"):
+        with pytest.raises(InvalidEnvelopeError):
+            EnvelopeThresholds(**{field: True})
+    with pytest.raises(InvalidEnvelopeError):
+        evaluate_stability_envelope(tiny_session, "signal", ["hi"], [False])
+    with pytest.raises(InvalidEnvelopeError):
+        evaluate_stability_envelope(tiny_session, "signal", ["hi"], [0.5], max_new_tokens=True)
+
+
 def test_thresholds() -> None:
     limits = EnvelopeThresholds()
     assert limits.zone(1, 0, 3) == "caution"

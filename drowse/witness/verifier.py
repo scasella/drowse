@@ -21,10 +21,10 @@ from .bundle import (
     evaluation_items,
     read_members,
     sha256,
+    validate_programs,
 )
 from .errors import WitnessError
 from .metrics import number, recompute
-from .replay import replay_witness_bundle as replay_witness_bundle
 
 OPS = {">=": operator.ge, "<=": operator.le, ">": operator.gt, "<": operator.lt, "==": operator.eq}
 ALIASES = {"S_4": "s4", "S_2": "s2", "Δ_specific": "delta_specific"}
@@ -72,14 +72,7 @@ def load_evidence(path: Source) -> tuple[Evidence, Row, SplitLockbox]:
             if name not in ("program.json", f"program-{digest}.json") or not isinstance(decode(raw), dict):
                 raise WitnessError("Invalid program member")
             evidence.programs[digest] = raw.decode()
-    refs = {
-        row["program_sha256"]
-        for parent in rows
-        for row in [parent, *parent.get("trials", [])]
-        if row.get("steering") or "program_sha256" in row
-    }
-    if set(evidence.programs) != refs:
-        raise WitnessError("Program references disagree with the seal")
+    validate_programs(rows, evidence.programs)
     lock = decode(files["split_lockbox.json"])
     if not {"dev_hashes", "eval_hashes", "excluded_hashes"} <= lock.keys():
         raise WitnessError("Incomplete lockbox")

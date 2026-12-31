@@ -93,7 +93,7 @@ def _matrix(data: Matrices, key: Site, width: int, *, basis: bool) -> torch.Tens
         or not torch.isfinite(matrix).all()
     ):
         raise AdapterError(
-            f"Expected finite {'basis rows' if basis else 'activation columns'} of width {width} at {label}"
+            f"Expected finite {'basis columns' if basis else 'activation rows'} of width {width} at {label}"
         )
     if basis and (
         matrix.shape[1] > width
@@ -259,6 +259,56 @@ def _capture_inputs(key: Site, positions: tuple[int, ...], sums: dict[Site, torc
     return capture
 
 
+def _prepare_shift_centroid(
+    new: Mount, positions: tuple[int, ...]
+) -> tuple[tuple[int, ...], dict[Site, torch.Tensor]]:
+    flagged = tuple(p for p in positions if new.positions is None or p in new.positions)
+    sums: dict[Site, torch.Tensor] = {}
+    if not flagged:
+        raise AdapterError("No selected position receives the adapter")
+    # Keep the running sum on the projection's device throughout capture.
+    for key, pair in new.selected().items():
+        weight = getattr(new.targets[key], "weight", None)
+        if not isinstance(weight, torch.Tensor):
+            raise AdapterIncompatibleError(
+                "shift_centroid repair requires direct PyTorch projection weights (unsupported on MLX)"
+            )
+        device = weight.device
+        dtype = torch.float64 if device.type == "cpu" else torch.float32
+        sums[key] = torch.zeros(pair.a.shape[1], dtype=dtype, device=device)
+    return flagged, sums
+
+
+def _build_collision_report(
+    before: list[CollisionToken], after: list[CollisionToken], top_k: int
+) -> CollisionReport:
+    ranked = sorted(before, key=lambda row: -row["kl"])
+    total = math.fsum(r["kl"] for r in ranked)
+
+    def share(n: int) -> float:
+        return math.fsum(r["kl"] for r in ranked[:n]) / total if total else 0.0
+
+    report = CollisionReport(
+        tokens=before,
+        top=ranked[:top_k],
+        total_kl=total,
+        flips=sum(r["flip"] for r in before),
+        concentration={
+            "top_1pct": share(math.ceil(len(before) / 100)),
+            "top_5pct": share(math.ceil(len(before) / 20)),
+            "top_k": share(top_k),
+        },
+    )
+    if after:
+        report["after_tokens"] = after
+        report["after_kl"] = math.fsum(r["kl"] for r in after)
+        report["kl_reduction"] = total - report["after_kl"]
+        report["rescued"] = sum(a["flip"] and not b["flip"] for a, b in zip(before, after, strict=True))
+        report["regressed"] = sum(not a["flip"] and b["flip"] for a, b in zip(before, after, strict=True))
+        report["retention_delta"] = (report["rescued"] - report["regressed"]) / len(before)
+    return report
+
+
 @torch.inference_mode()
 def _compare(
     host: Host,
@@ -273,8 +323,10 @@ def _compare(
     collision_positions: Sequence[int] | None = None,
     sites: Sequence[str] | None = None,
 ) -> CollisionReport:
-    if top_k < 1:
-        raise AdapterError("top_k must be positive")
+    if type(top_k) is not int or top_k < 1:
+        raise AdapterError("top_k must be a positive integer")
+    if collision_positions is not None and any(type(p) is not int for p in collision_positions):
+        raise AdapterError("Expected integer collision positions")
     with host.verification_scope():
         old = [] if adapter_old is None else [host.adapters.get(adapter_old)]
         new = host.adapters.get(adapter_new)
@@ -287,21 +339,7 @@ def _compare(
             not positions or min(positions) < 0 or max(positions) >= min(t.shape[1] for t in inputs)
         ):
             raise AdapterError("Specify collision positions present in each probe")
-        flagged = tuple(p for p in positions if new.positions is None or p in new.positions)
-        sums: dict[Site, torch.Tensor] = {}
-        if mode == "shift_centroid":
-            if not flagged:
-                raise AdapterError("No selected position receives the adapter")
-            # Keep the running sum on the projection's device throughout capture.
-            for key, pair in new.selected().items():
-                weight = getattr(new.targets[key], "weight", None)
-                if not isinstance(weight, torch.Tensor):
-                    raise AdapterIncompatibleError(
-                        "shift_centroid repair requires direct PyTorch projection weights (unsupported on MLX)"
-                    )
-                device = weight.device
-                dtype = torch.float64 if device.type == "cpu" else torch.float32
-                sums[key] = torch.zeros(pair.a.shape[1], dtype=dtype, device=device)
+        flagged, sums = _prepare_shift_centroid(new, positions) if mode == "shift_centroid" else ((), {})
 
         # Only the unrepaired forwards contribute to the fit.
         baselines: list[torch.Tensor] = []
@@ -328,31 +366,7 @@ def _compare(
             with host.adapters.use([*prior, repair]):
                 for index, (ids, base) in enumerate(zip(inputs, baselines, strict=True)):
                     after.extend(_rows(host, index, ids, base, _logits(host, ids)))
-    ranked = sorted(before, key=lambda row: -row["kl"])
-    total = math.fsum(r["kl"] for r in ranked)
-
-    def share(n: int) -> float:
-        return math.fsum(r["kl"] for r in ranked[:n]) / total if total else 0.0
-
-    report = CollisionReport(
-        tokens=before,
-        top=ranked[:top_k],
-        total_kl=total,
-        flips=sum(r["flip"] for r in before),
-        concentration={
-            "top_1pct": share(math.ceil(len(before) / 100)),
-            "top_5pct": share(math.ceil(len(before) / 20)),
-            "top_k": share(top_k),
-        },
-    )
-    if after:
-        report["after_tokens"] = after
-        report["after_kl"] = math.fsum(r["kl"] for r in after)
-        report["kl_reduction"] = total - report["after_kl"]
-        report["rescued"] = sum(a["flip"] and not b["flip"] for a, b in zip(before, after, strict=True))
-        report["regressed"] = sum(not a["flip"] and b["flip"] for a, b in zip(before, after, strict=True))
-        report["retention_delta"] = (report["rescued"] - report["regressed"]) / len(before)
-    return report
+    return _build_collision_report(before, after, top_k)
 
 
 def scan_token_collisions(

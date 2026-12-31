@@ -185,6 +185,11 @@ class MLXSessionModel(nn.Module):
         attention_mask: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> Any:
+        """Return the last N logit rows using the Hugging Face convention.
+
+        ``logits_to_keep=0`` requests all rows and maps to backend ``None``.
+        Backend zero skips the LM head for chunks with no requested rows.
+        """
         if type(logits_to_keep) is not int or logits_to_keep < 0:
             raise BackendError("logits_to_keep must be a non-negative integer")
         if attention_mask is not None and torch.any(attention_mask[:, 1:] > attention_mask[:, :-1]):

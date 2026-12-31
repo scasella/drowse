@@ -27,6 +27,11 @@ class GTKVPolicy:
 
 
 def kv_policy_digest(policy: GTKVPolicy | None = None) -> str:
+    """Hash the canonical policy for cache identity.
+
+    ``kv_policy_digest(None)`` hashes ``{"format": "fp16"}`` as the sentinel
+    for uncompressed KV, even when the model uses bf16.
+    """
     spec = (
         {"format": "fp16"}
         if policy is None
@@ -110,6 +115,12 @@ def _cast(x: Any, dtype: Any) -> Any:
 
 
 def pack_kv_gt4(x: Any, policy: GTKVPolicy = GTKVPolicy(), *, xp: Any = None) -> PackedKV:
+    """Pack floating KV into two 4-bit codes per byte and one fp16 scale per group.
+
+    The nonempty last dimension must be divisible by the power-of-two
+    ``group_size`` (32 or 64). MLX passes only newly appended positions so
+    historical entries never accumulate requantization error.
+    """
     xp = _namespace(x, xp)
     g = policy.group_size
     if not x.shape or not x.shape[-1] or x.shape[-1] % g or "float" not in str(x.dtype):
@@ -132,6 +143,11 @@ def pack_kv_gt4(x: Any, policy: GTKVPolicy = GTKVPolicy(), *, xp: Any = None) ->
 
 
 def unpack_kv_gt4(packed: PackedKV, *, xp: Any = None) -> Any:
+    """Reconstruct every packed position in the original shape and floating dtype.
+
+    MLX attention fetches the full history at each step, so unpacking costs
+    O(T) per layer even when the write added just one token.
+    """
     codes, scales = packed.codes, packed.scales
     xp = _namespace(codes, xp)
     pairs = xp.stack([codes & 15, codes >> 4], axis=-1)

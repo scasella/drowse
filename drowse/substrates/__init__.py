@@ -1,3 +1,5 @@
+"""Domain readout dictionaries and depth coordinates for looped models."""
+
 from .domain_lens import (
     DomainEntry,
     DomainReadoutDictionary,

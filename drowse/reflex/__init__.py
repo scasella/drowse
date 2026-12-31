@@ -1,3 +1,5 @@
+"""Control generation with reflex rules, measure divergence and backfill probe readings."""
+
 from typing import TYPE_CHECKING, Any
 
 from .divergence import DivergenceReport, divergence

@@ -87,6 +87,7 @@ def rope_batch_row_canary(model: Any) -> RopeCheck:
 
 
 def token_ids(host: Any, value: TokenInput) -> torch.Tensor:
+    """Convert text or nonempty [T] or [1, T] integer IDs to [1, T] long IDs on the host device."""
     if isinstance(value, str):
         value = host.tokenizer.encode(value, add_special_tokens=False)
     try:

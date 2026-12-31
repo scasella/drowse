@@ -158,6 +158,14 @@ class DrowseSession:
         HF-loading heavy lifting. To wrap an already-loaded model use the
         plain ``__init__(model, tokenizer, ...)`` form.
 
+        ``backend`` defaults to ``"torch"``. Select ``"mlx"`` for Metal with
+        checkpoint precision and no torch compilation. On MLX, ``quantize``
+        checks the checkpoint's existing weight format.
+
+        ``kv_policy=None`` leaves KV uncompressed. A ``GTKVPolicy`` enables
+        grouped 4-bit cache storage on MLX only and requires full attention
+        KV caches in every layer.
+
         ``~`` / ``|`` projection terms always materialize through the
         closed-form LEACE projector against the per-model whitener (it
         provably erases linearly-decodable information along ``onto`` from
@@ -1209,7 +1217,11 @@ class DrowseSession:
 
     @staticmethod
     def anchor_prompts() -> list[str]:
-        """The shipped list only. Never export private home overrides by default."""
+        """Return only shipped anchor texts, never $DROWSE_HOME overrides.
+
+        The .drowse v2 manifest embeds these texts, so using local overrides
+        could export private prompts.
+        """
         from importlib.resources import files
 
         data = files("drowse").joinpath("data")
@@ -1466,6 +1478,7 @@ class DrowseSession:
 
     @property
     def token_replayer(self) -> TokenReplayer:
+        """Return the session's replayer for reading the forwards that produced loom tokens."""
         return self._token_replay
 
     @contextmanager
@@ -1688,6 +1701,11 @@ class DrowseSession:
     # -- Prefix KV cache --
 
     def cache_lineage(self, static: bool = False) -> CacheLineageKey:
+        """Identify reusable KV by model, cache settings, rendering and active state.
+
+        Include adapter and sidecar state. Only steering active during prefill
+        contributes program bytes, since decode-only changes leave the prefix intact.
+        """
         plan = self._steering.plan
         program = b""
         if plan is not None and self._steering_composer.steering_active_in_prefill():
@@ -1712,10 +1730,12 @@ class DrowseSession:
 
     @property
     def prefix_cache(self) -> PrefixCache:
+        """Return the active prefix cache, including any temporary cache used by a memory experiment."""
         return self._engine.prefix_cache
 
     @property
     def sidecar(self) -> RegisterSidecar | None:
+        """Return the engine's current register memory, or None when detached."""
         return self._engine.sidecar
 
     @contextmanager
@@ -1737,6 +1757,11 @@ class DrowseSession:
                     torch.mps.synchronize()
 
     def attach_sidecar(self, sidecar: RegisterSidecar | None = None, *, n_slots: int = 16) -> RegisterSidecar:
+        """Attach compatible PyTorch working memory and clear the prefix cache.
+
+        If omitted, create an untrained sidecar with zero readback. Return
+        the attached sidecar on the session device.
+        """
         from drowse.errors import MemorySurgeryError
 
         busy = "Cannot attach working memory during generation"
@@ -1753,6 +1778,7 @@ class DrowseSession:
             return sidecar
 
     def detach_sidecar(self) -> None:
+        """Stop using the attached sidecar without resetting its memory banks."""
         busy = "Cannot detach working memory during generation"
         with self._model_exclusive(busy, phase_msg=busy):
             self._engine.sidecar = None

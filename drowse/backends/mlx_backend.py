@@ -137,6 +137,15 @@ class MLXCache:
 
 
 class MLXBackend:
+    """Run an mlx-lm decoder with optional GT-KV storage for full attention.
+
+    GT-KV quantizes only new positions on write. The packed cache between
+    steps and in snapshots is roughly 3.5–4× smaller than 16-bit KV. Without
+    a fused quantized attention kernel, each decode step unpacks the full
+    history [0..T] to the original dtype (typically fp16 or bf16), costing
+    O(T) dequantization per layer.
+    """
+
     backend_name = "mlx"
 
     def __init__(self, model_id: str, *, kv_policy: GTKVPolicy | None = None, trust_remote_code: bool | None = None):
@@ -294,7 +303,12 @@ class MLXBackend:
         logits_to_keep: int | None = None,
         eval_cache: bool = True,
     ) -> StepOutput:
-        """None keeps all logit rows, zero skips evaluation of the vocabulary head."""
+        """Run one chunk, optionally retaining only the last N logit rows.
+
+        ``logits_to_keep=0`` skips evaluation of the lazy LM head entirely and
+        returns no logits. Use ``None`` for all rows, which the HF-style
+        ``MLXSessionModel.forward`` requests with zero.
+        """
         if logits_to_keep is not None and (type(logits_to_keep) is not int or logits_to_keep < 0):
             raise BackendError("logits_to_keep must be a nonnegative integer or None")
         mx = self.mx

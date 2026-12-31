@@ -1,3 +1,5 @@
+"""Token events, completed generations and summaries across runs."""
+
 from __future__ import annotations
 from enum import StrEnum
 import csv

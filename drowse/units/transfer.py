@@ -21,6 +21,12 @@ from drowse.units.runtime import UnitsRuntime, UnitsUnavailableError
 
 
 class CircuitHost(Protocol):
+    """Provide isolated unit reads and completion scoring for circuit transfer.
+
+    ``_profiles`` tokenizes raw prompts for matching. ``_margins`` uses
+    chat-templated user messages to score full completion pairs.
+    """
+
     @property
     def model_id(self) -> str: ...
     @property
@@ -46,6 +52,12 @@ class ContrastItem(BaseModel):
 
 
 class UnitSignature(BaseModel):
+    """Normalized probe profile and relative depth of a softmax Q head or gated OV neuron.
+
+    ``effect_sign`` records the sign of the mean ablated minus baseline
+    log-probability margin on the source probes.
+    """
+
     model_config = ConfigDict(extra="forbid")
     unit: str
     kind: Literal["head", "ov"]
@@ -56,6 +68,12 @@ class UnitSignature(BaseModel):
 
 
 class CircuitSignature(BaseModel):
+    """Source units, ordered matching probes and joint ablation effect sign.
+
+    The target reuses these prompts for matching only. Held-out
+    ``contrast_items`` must have strictly disjoint prompt texts.
+    """
+
     model_config = ConfigDict(extra="forbid")
     source_model_id: str
     n_layers: int = Field(ge=1)
@@ -69,6 +87,13 @@ class CircuitSignature(BaseModel):
 
 @dataclass(frozen=True)
 class CircuitTransferReport:
+    """One-to-one unit matches and held-out changes in positive-minus-negative
+    log-probability margins under joint ablation.
+
+    Only shifts strictly in the predicted direction count as hits. The
+    one-sided p-value counts tied or better rates from random circuits.
+    """
+
     source_model_id: str
     target_model_id: str
     matches: dict[str, str]

@@ -160,6 +160,10 @@ def matched_nulls(
     norm = metric.mahalanobis_norm(layer, target)
     if not math.isfinite(norm) or norm <= 0:
         raise NullArenaError(f"target needs a nonzero finite write at layer {layer}")
+    # With at least two fitted axes the null tests a uniform direction in the
+    # whole write span. Enforcing orthogonality would remove one of those axes.
+    # A 1D span offers only a sign flip, so draw in the neutral span instead,
+    # orthogonal to the target in the Mahalanobis inner product.
     frame = _neutral_frame(metric, layer) if basis is None or len(basis) < 2 else basis.double()
     coeff = torch.randn((count, len(frame)), generator=generator, dtype=torch.float64)
     if basis is None or len(basis) < 2:
@@ -181,7 +185,7 @@ def matched_nulls(
 
 @dataclass(frozen=True)
 class TemplateChoiceScorer:
-    """Mean restricted probability of the specified value (first by default)."""
+    """Return mean restricted-choice probability in [0, 1] for the given value (default first)."""
 
     template: TemplateFolder
     value: str | None = None
@@ -197,7 +201,9 @@ class TemplateChoiceScorer:
 
 @dataclass(frozen=True)
 class PromptMarginScorer:
-    """Mean positive minus negative probability, or an attached probe's axis 0."""
+    """Return the mean restricted probability difference (positive minus negative,
+    in [-1, 1]) or the mean axis-0 coordinate in the attached probe's own units.
+    """
 
     prompts: Sequence[str]
     positive: str | None = None
@@ -250,6 +256,9 @@ def make_scorer(
     negative: str | None = None,
     probe: str | None = None,
 ) -> TemplateChoiceScorer | PromptMarginScorer:
+    """Build a scorer returning a template probability, a two-choice probability
+    margin or a probe coordinate, averaged over contexts or prompts.
+    """
     if template is not None and prompts is None and all(x is None for x in (positive, negative, probe)):
         return TemplateChoiceScorer(resolve_template(template), value)
     if template is None and prompts is not None and value is None:
@@ -288,7 +297,13 @@ def run_null_arena(
     alpha: float = 0.5,
     layers: LayerSelector = None,
 ) -> NullArenaResult:
-    """Compare signed lifts over one shared unsteered score. Ties count against the target."""
+    """Compare signed lifts over one shared unsteered score.
+
+    Ties count against the target. The one-sided p-value is
+    ``(1 + count(d >= observed)) / (1 + n_nulls)``. For ``observed > 0``,
+    p <= 0.01 gives ``VERIFIED_CAUSAL`` and 0.01 < p <= 0.05 gives
+    ``BORDERLINE``. All other outcomes are ``INDISTINGUISHABLE_FROM_NULL``.
+    """
     if (
         type(n_nulls) is not int
         or n_nulls < 1

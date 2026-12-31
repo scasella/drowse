@@ -14,7 +14,7 @@ package supplies the mechanisms.
 | `load.py` | `load_model`: `LoadPlan` -> materialize -> finalize |
 | `checkpoint.py` | safetensors reader; multimodal text-model extraction |
 | `device.py` | device/dtype defaults, `memory_gb`, `patch_torch_for_mps` |
-| `fingerprint.py` | source and loaded-model identities, `resolve_model_revision` |
+| `fingerprint.py` | source and loaded-model identities, `resolve_model_revision`, `pinned_revision` |
 | `arch.py` | `get_layers`, `TESTED_ARCHS`, `text_extractable`, `config_model_shape` |
 | `readout.py` | final residual to logits (`LogitReadout`, `get_unembedding`, `get_final_norm`) |
 | `blocks.py` | `BlockSpec`/`ModelSpec`: dense decoder blocks described for transport and unit reads; `model_spec`, `block_specs`, `verify_model_spec`, `to_relp_stack_spec`, reference `block_forward` (activation math and `1 + w` norm offset probing delegate to `relp`) |
@@ -94,6 +94,10 @@ routing, `ldexp` via CPU).
 
 ## Identity (`fingerprint.py`)
 
+`pinned_revision(model_id)` is the public best-effort wrapper around
+`resolve_model_revision`. A resolution failure returns `None` so the loader
+can try the cached snapshot or report its own error.
+
 - `model_source_fingerprint` is provable before any weight is read: sha256 of the
   canonical id, resolved commit, hashes of every regular file in a local snapshot
   (remote code can read anything), the config, CUDA-effective quantization and
@@ -110,6 +114,13 @@ routing, `ldexp` via CPU).
   through `Tensor.data` or swap adapters call `invalidate_loaded_model_fingerprint`.
 
 ## Architectures (`arch.py`, `readout.py`)
+
+`blocks.py::_input_embedding` requires an `nn.Embedding` from
+`get_input_embeddings()`. `readout.py::_output_head` requires a callable
+`get_output_embeddings`, and `get_final_norm` rejects an explicit backend
+other than `"torch"`. These capability checks raise `UnsupportedBlockError`
+(422). An output getter that returns a head without a weight raises
+`ValueError`.
 
 `get_layers` finds the block list structurally: the first non-empty
 `nn.ModuleList` among `_LAYER_PATHS` (`model.layers`,

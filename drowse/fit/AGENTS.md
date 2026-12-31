@@ -21,6 +21,7 @@ namespace resolution, the exclusive section and adopt/evict are
 | `capture_cache.py` | `CaptureCache`: content-addressed per-layer capture shards |
 | `corpus.py` | `CorpusGenerator`, `KIND_TEMPLATES`, `system_for`, `role_for`, `split_composite_source` |
 | `neutral.py` | `load_or_compute_neutral_cache` (+ activation-only views), `MidMeans`; IO is `store/neutral.py` |
+| `platonic.py` | `export_anchored_pack`, `transfer_pack` (shared CLI and HTTP workflows) |
 | `bake.py`, `transfer.py`, `naturalness.py` | `merge_into_manifold`; `load_or_fit_transfer_alignment`; `preflight`/`evaluate` |
 
 A steering vector is the 2-node flat manifold, so `session.extract` and
@@ -121,8 +122,12 @@ whitener `covers_all` fit layers and the neutral means cover them. Rows are
 rendered and tokenized once on CPU (thinking off) and pool at
 `model.tokens.last_content_index`. `compute_manifold_node_stats` streams every
 row across node boundaries, length-sorted, in right-padded batches that start at
-64 and halve on OOM; right-padding is exact because the pooled position attends
-only to real tokens. `_CaptureComplete` (a `BaseException`, so a model wrapper's
+`capture_batch_limit(model)` (64 or a lower class `capture_batch_max`) and
+halve on OOM. Right-padding is exact because the pooled position attends
+only to real tokens. `capture.py::_capture_forward` passes the model class's
+`capture_kwargs` with caching off. `MLXSessionModel` caps batches at one and
+sets `logits_to_keep=1` because native capture finishes the decoder before
+dispatching hooks. On torch, `_CaptureComplete` (a `BaseException`, so a model wrapper's
 `except Exception` cannot swallow it) aborts after the last requested block, so
 the final norm and LM head never run. Centroids reduce per node on device in
 fp32; curved raw fits also spool source-dtype rows to an mmap
@@ -247,6 +252,14 @@ is layer-agnostic). Components must fold to one direction, with
 (no model load); component fingerprints must agree. CLI `manifold bake` is
 offline (no `-m` = every shared model); `session.bake` scopes to the loaded model
 and guards its fingerprint.
+
+**Portable transfer.** `export_anchored_pack` adds source readings to a v2
+archive. `transfer_pack(..., save: bool = False, force: bool = False)` scores
+an installed name or a staged archive (`Path`, CLI only). Saving publishes
+the target variant through `transfer_manifold`, promoting a new pack with it
+or reading the source fit from staging for an existing local pack. See
+[geometry](../geometry/AGENTS.md#portable-platonic-transfer) for the tests
+on held-out anchors.
 
 **Transfer.** `load_or_fit_transfer_alignment` returns the per-layer map, R²
 quality, both neutral identities, and the target whitener and means for the

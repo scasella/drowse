@@ -31,6 +31,9 @@ getter because `restore_tree` replaces `session.tree`. Neighbours:
   either seat (the model can generate into the user seat); `recipe is None` is
   authored. Rewind, anchoring, authored capture, replay, transcript import and
   joint logprobs key on this, never on `role`.
+- `LoomNode.live_generation` holds the live program, raw flag, generation
+  config and forced-prefix flag. It never serializes. `finish_reason` uses
+  `FinishReasonValue`, including `"reflex_stop"` for a control-settled prefix.
 - **`role_label`**: the cast label the turn was sent under (`None` = family
   default), immutable, unrelated to `SteeringComposer.active_role`.
 - **`thinking_text`** is stamped at finalize only when the scene grammar has
@@ -81,6 +84,12 @@ lock).
 | `reset` | new root; the cast survives and `rev` keeps counting |
 | `rewind` | up one submission: two nodes from a generated node, one from an authored one |
 
+`publish_backfill(rev, updates)` checks the optimistic revision under the
+tree lock, refuses reserved nodes and validates both channels' row
+measurements and each aggregate envelope before replacing rows and
+aggregates. Nonempty updates advance one revision and emit one
+`LoomMutated(op="backfill")`.
+
 ## Persistence
 
 `tree_format` 2 and `token_sidecar_format` 3 exactly, no migration. Tree, node,
@@ -129,7 +138,9 @@ autosave.
 A `Recipe` carries `steering` (canonical; `None` unsteered), `sampling` (the
 composed config, seat labels and observation knobs included), `thinking`,
 `system_prompt` (resolved; absent means inherit, while `None` and `""` are
-captured values) and `probes`/`probe_hashes` (geometry probes). The seed lives
+captured values) and `probes`/`probe_hashes` (geometry probes). Optional
+`Recipe.adapters` holds named adapter receipts, omitted when empty and
+read as an empty list when absent. The seed lives
 in `sampling.seed`; a top-level `seed` mirrors it on disk and wins on read.
 Every `SamplingConfig` field is persisted and required on read, so a new
 sampling field changes saved trees, transcripts and the drowse.ai seam. A
@@ -204,6 +215,13 @@ inside it (an upload outside once raced a lock-free read for MPS's one command
 buffer and aborted the server). `forward(node_id, raw_index, run=…)` hands a
 `ReplayForward` (`ids`, `prompt_length`; raw token `i` is produced at
 `prompt_length + i − 1`) to a caller-owned forward.
+
+`drive_segments` returns the last model output unless a capture tap stopped
+the forward. `TokenReplayer.next_logits` takes its last logit row.
+`TokenReplayer.capture_rows` collects just the producing rows for the turn
+at selected layers in one segmented replay. With no steering manager and
+one rest segment containing the pool index, `capture_pooled` tries the
+model's native pooled capture (MLX) before installing hooks.
 
 An authored token routes through `resolve_prompt_anchor`: the path render with
 the capture's parameters, checked against its digest (mismatch: 400), then the
@@ -291,8 +309,10 @@ drift). `replay` regenerates each generated turn as a sibling with its recorded
 steering (`""` when unsteered), sampling, seed, thinking, system prompt and
 seat, and diffs recorded → replayed.
 
-**Joint logprobs** (`session.joint_logprobs(a, b)`) force-replay both nodes
-under their recipes and report per aligned position both chosen-token
+**Joint logprobs.** `JointLogprobReplayer` takes a lazy `model: Callable[[], Any]`
+so replay sees the current adapter selection. `session.joint_logprobs(a, b)`
+force-replays both nodes
+under their recipes and reports per aligned position both chosen-token
 logprobs, the cross values, `rank_changed` and `approx_kl` (KL(P_A‖P_B) over
 the union of each side's top 32). Rows are sampler support pools after the
 decode loop's logit edits, so off-pool is `-inf`, exact for the sampler, with

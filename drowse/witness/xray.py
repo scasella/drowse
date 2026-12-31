@@ -42,6 +42,11 @@ class ModelXRayReport:
 
 
 def unembedding_glitches(host: Any) -> Row:
+    """Summarize output-head outliers, collapsed rows and nonfinite weights.
+
+    Near-duplicate detection confirms bucket candidates by cosine similarity
+    and can miss pairs. A nonempty two-dimensional output head is required.
+    """
     with host.verification_scope(), torch.inference_mode():
         weights = _output_weights(host)
         if weights is None:
@@ -77,6 +82,8 @@ def _row_measurements(weights: torch.Tensor) -> Row:
     then confirm candidates by cosine similarity in the original dimensions.
     """
     vocab, dim = weights.shape
+    # Streaming LSH uses 2048-row chunks and 6 projections at scale 8 to avoid an all-pairs matrix.
+    # Cap work at 4096 pairs per bucket, then require cosine > 0.9999 to reject hash collisions.
     projections = torch.randn(dim, 6, generator=torch.Generator().manual_seed(0))
     keys = torch.empty(vocab, 6)
     norms = torch.empty(vocab)
@@ -296,6 +303,11 @@ def run_model_xray(
     max_tokens: int = 24,
     envelope_thresholds: EnvelopeThresholds = EnvelopeThresholds(),
 ) -> ModelXRayReport:
+    """Run the selected diagnostics and return their summaries and sealable evidence.
+
+    When selected, the output-head check runs first so nonfinite weights can
+    skip the remaining checks. Disabling the envelope omits the steering cliff.
+    """
     selected = list(CHECKS if checks is None else checks)
     if not include_envelope:
         selected = [k for k in selected if k != "steering_cliff"]
@@ -353,6 +365,7 @@ _NOTES = {
 
 
 def render_xray_html(report: ModelXRayReport) -> str:
+    """Render the recorded checks and skip statuses as a standalone HTML string."""
     def measurement(name: str, value: Any) -> str:
         display = "—" if value is None else f"{value:.5g}" if isinstance(value, float) else str(value)
         return f"<dt>{html.escape(name)}</dt><dd>{html.escape(display)}</dd>"

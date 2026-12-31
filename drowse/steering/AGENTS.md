@@ -500,7 +500,13 @@ transient or unit hook, so the compiled graph is valid) and `static_steerable()`
 session any transient hook, a unit hook or the units read tap routes to the
 eager original module.
 
-Every driver calls `SteeringManager.begin_forward(prefill=, thinking=,
+The `SteeringManager.is_active` property covers residual hooks, unit hooks
+and compiled offsets. `MLXSteering.is_active` overrides it to test for a plan.
+`TorchBackend.forward_step` calls `SteeringManager.set_frame(frame)` for a
+caller-evaluated frame. It checks length and control values, with `None`
+restoring the rest frame.
+
+Session drivers call `SteeringManager.begin_forward(prefill=, thinking=,
 gen_step=, sink_column=, scores=)` before each steered forward and `reset()`
 at its rest points (decode's `finally`, the replay drivers, joint logprobs,
 the engine and batch paths); `begin_forward` evaluates the program's controls

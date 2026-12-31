@@ -152,7 +152,12 @@ def capture_adapter_subspace(
     heldout_texts: str | Sequence[str] | None = None,
     rank: int = 8,
 ) -> tuple[dict[Site, torch.Tensor], dict[Site, torch.Tensor]]:
-    """Fit uncentered input directions per projection and optionally collect held-out base inputs."""
+    """Return per-site protected bases V and optional held-out activations X.
+
+    With adapters disabled, collect CPU fp64 projection inputs. The uncentered
+    SVD gives V of shape [d_in, k] with orthonormal columns, k <= rank.
+    X holds [N, d_in] token rows, or its mapping is empty without held-out texts.
+    """
     if type(rank) is not int or rank < 1:
         raise AdapterError("rank must be a positive integer")
     protected_inputs = _inputs(host, protected_texts)
@@ -378,7 +383,11 @@ def scan_token_collisions(
     top_k: int = 10,
     stack: bool = True,
 ) -> CollisionReport:
-    """Compare old with old + new, or old with new alone when stack=False."""
+    """Compare old with old + new, or old with new alone when stack=False.
+
+    A missing old adapter selects the base model. Compute KL and Jensen-Shannon
+    divergence in nats in 32-token fp64 chunks and rank positions by KL.
+    """
     return _compare(host, prompt_or_texts, adapter_old=adapter_old, adapter_new=adapter_new, top_k=top_k, stack=stack)
 
 
@@ -395,7 +404,12 @@ def preview_collision_repair(
     top_k: int = 10,
     stack: bool = True,
 ) -> CollisionReport:
-    """Report paired changes. Retention is the fraction preserving the reference argmax."""
+    """Compare original and temporary repairs against the same reference logits.
+
+    The input_nullspace repair takes V of shape [d_in, k] with orthonormal
+    columns and uses A - (A V) Vᵀ. Both passes score 32-token fp64 chunks.
+    Retention delta is (rescued flips - new flips) / number of positions.
+    """
     return _compare(
         host,
         texts,
@@ -419,7 +433,18 @@ def measure_nullspace_leakage(
     heldout_activations_X: Matrices,
     texts: str | Sequence[str] = ("The answer is", "1 + 2 ="),
 ) -> LeakageReport:
-    """Measure the actual mounted factors. Neither A nor the held-out X is projected here."""
+    """Measure mounted factors against V [d_in, k] with orthonormal columns
+    and held-out activation rows X [N, d_in], without projecting A or X.
+
+    For base weight W, combined factor and mount scale s, and e = 1e-12,
+    the per-site ratios use Frobenius norms except for spectral norm ||A||₂.
+
+        eps_basis      = ||A V|| / (||A|| + e)
+        eps_sample     = ||X Aᵀ|| / (||X|| ||A||₂ + e)
+        eps_functional = |s| ||X Aᵀ Bᵀ|| / (||X Wᵀ|| + e)
+
+    Full and single-layer output KL sum over probes in 32-token fp64 chunks.
+    """
     with host.verification_scope():
         mount = host.adapters.get(adapter_name)
         rows: list[LeakageRow] = []

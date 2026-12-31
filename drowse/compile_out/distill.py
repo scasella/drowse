@@ -41,6 +41,12 @@ class CompilerHost(Protocol):
 
 @dataclass(frozen=True)
 class Rule:
+    """Sparse affine predictor of the teacher's axis-0 coordinate.
+
+    The bias counts toward ``max_weights``, leaving at most ``max_weights - 1``
+    features. Held-out metrics are ``None`` when undefined.
+    """
+
     bias: float
     weights: dict[str, float]
     heldout_r2: float | None
@@ -56,6 +62,13 @@ class Rule:
 
 @dataclass(frozen=True)
 class CompileReport:
+    """Compare Tier 1 text features and Tier 2 precomputed probe coordinates.
+
+    ``tier1_saturated=True`` means Tier 1 failed to meet ``fidelity_threshold``
+    (default 0.88) or fidelity was undefined. The decision applies only to
+    this holdout. Tier 2 timing excludes the encoder.
+    """
+
     model: str
     selector: str
     domain: str
@@ -344,6 +357,19 @@ def compile_probe_out(
     max_weights: int = 12,
     fidelity_threshold: float = 0.88,
 ) -> CompileReport:
+    """Fit both rules on a seeded training split and gate Tier 1 on held-out data.
+
+    Both rules predict the frozen probe score. Labels affect evaluation only.
+    Each rule's ``max_weights`` includes the bias, leaving at most
+    ``max_weights - 1`` features.
+
+    Unlabeled fidelity is min(R², Spearman, AUROC against the teacher split).
+    With a defined label-based teacher AUROC, fidelity is the smaller of that
+    agreement and ``(tier1_auc - 0.5) / (teacher_auc - 0.5)``. This requires
+    ``teacher_auc > 0.5``. A single-class holdout has no label AUROC and uses
+    agreement alone. Undefined or below-threshold fidelity sets
+    ``tier1_saturated=True``.
+    """
     if domain not in ("auto", "code", "trace", "prose") or not selector.strip():
         raise CompileError("Expected a geometry selector and domain auto, code, trace or prose")
     if isinstance(texts, str) or len(texts) < 4 or not all(map(_valid_document, texts)):

@@ -58,6 +58,12 @@ def decode(raw: bytes) -> Any:
 
 @dataclass(frozen=True)
 class SplitLockbox:
+    """SHA-256 digests of canonical items by split.
+
+    An evaluation digest leaks if it also occurs in dev or excluded.
+    Verification also rejects evaluation items missing from the lockbox.
+    """
+
     dev_hashes: tuple[str, ...] = ()
     eval_hashes: tuple[str, ...] = ()
     excluded_hashes: tuple[str, ...] = ()
@@ -123,6 +129,12 @@ def evaluation_items(rows: Iterable[Row]) -> Iterable[Any]:
 
 @dataclass
 class Evidence:
+    """Receipts, summary and model fingerprints for a single protocol.
+
+    Steered receipts reference exact program JSON by its SHA-256 digest,
+    so repeated trials can share a single archive member.
+    """
+
     protocol: str
     receipts: list[Row]
     summary: Row = field(default_factory=dict)
@@ -219,6 +231,14 @@ def bundle_bytes(
     capture_sha256: str | None = None,
     git_revision: str | None = None,
 ) -> bytes:
+    """Build a witness ZIP bounded by MAX_BYTES (128 MiB).
+
+    Members are manifest.json, receipts.jsonl, split_lockbox.json, claims.json
+    and program.json (null without steering), plus program-<sha>.json for each
+    additional program. Evaluation items are added to the lockbox automatically.
+    Sorted ZIP_STORED entries with fixed ZIP metadata give deterministic packing
+    for fixed contents. The manifest records a fresh UTC creation time.
+    """
     from .metrics import recompute
 
     rows = list(receipts)
@@ -272,6 +292,11 @@ def bundle_bytes(
 
 
 def seal_witness_bundle(path: str | Path, **kwargs: Any) -> Path:
+    """Publish the bounded witness atomically and return its path.
+
+    A .zip destination receives the archive from ``bundle_bytes``. Otherwise
+    stage the same members in a directory and rename it into place.
+    """
     dest = Path(path)
     raw = bundle_bytes(**kwargs)
     if dest.suffix == ".zip":

@@ -145,9 +145,11 @@ class AdapterManager:
         return bool(self._live)
 
     def lineage(self) -> list[dict[str, Any]]:
+        """Return live mounts in order, including excluded positions for cache identity."""
         return [dict(entry.info(), excluded=entry.excluded) for entry in self._live]
 
     def receipt(self) -> list[AdapterInfo]:
+        """Return ordered live adapter identities and settings for witness replay."""
         return [entry.info() for entry in self._live]
 
     def list(self) -> list[AdapterInfo]:
@@ -175,6 +177,7 @@ class AdapterManager:
         sites: tuple[str, ...] | None = None,
         positions: tuple[int, ...] | None = None,
     ) -> AdapterInfo:
+        """Bind a uniquely named adapter and activate it when enabled with nonzero scale."""
         adapter = load_adapter(path, name=name, mlx_scale=mlx_scale, root=root)
         if not re.fullmatch(r"[\w.-]+", adapter.name) or adapter.name in {".", ".."}:
             raise AdapterError("Use a simple adapter name with letters, digits, dots, underscores or hyphens")
@@ -188,6 +191,7 @@ class AdapterManager:
             return mount.info()
 
     def update(self, name: str, **changes: Unpack[MountChanges]) -> AdapterInfo:
+        """Validate and apply changes to scale, enabled state or layer, site and position filters."""
         with self._exclusive(_BUSY, phase_msg=_BUSY):
             if changes.keys() - {"scale", "enabled", "layers", "sites", "positions"}:
                 raise AdapterError("Unknown adapter option")
@@ -196,6 +200,7 @@ class AdapterManager:
             return mount.info()
 
     def unload(self, name: str) -> AdapterInfo:
+        """Remove a loaded adapter from the session and return its previous settings."""
         with self._exclusive(_BUSY, phase_msg=_BUSY):
             mount = self.get(name)
             self._commit({k: v for k, v in self._loaded.items() if k != name})
@@ -265,7 +270,11 @@ class AdapterManager:
 
     @contextmanager
     def use(self, selection: Sequence[str | Mount]) -> Iterator[None]:
-        """Run only this selection, including explicitly selected disabled cartridges."""
+        """Run only the selected mounts, temporarily enabling even disabled adapters.
+
+        An empty selection runs the base model. Persistent edits are blocked
+        until the previous selection is restored on exit.
+        """
         with self._exclusive(_BUSY, phase_msg=_BUSY):
             previous, outer = self._live, self._temporary
             live = tuple(self.get(m) if isinstance(m, str) else m for m in selection)

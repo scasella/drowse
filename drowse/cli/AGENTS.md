@@ -1,9 +1,10 @@
 # drowse/cli
 
 The `drowse` console script (`drowse.cli.main:main`; `python -m drowse` is the same entry):
-nine verb groups (`serve`, `manifold`, `pack`, `config`, `experiment`, `template`, `lens`,
-`sae`, `unit`) as thin frontends over `DrowseSession` and the `store`/`fit`/`lens`/`sae`/
-`units` packages. Top layer beside `server`, `web`, `notebook`; no session-private reads.
+twelve verb groups (`serve`, `manifold`, `pack`, `config`, `experiment`, `template`, `lens`,
+`sae`, `unit`, `witness`, `adapter`, `memory`) over `DrowseSession`, package APIs
+and the local server. This layer sits beside `server`, `web` and `notebook`
+and uses the public session API.
 The verb and flag synopsis is in the root `AGENTS.md`; `drowse <verb> -h` lists every flag
 and default.
 
@@ -15,7 +16,8 @@ and default.
 | `spec.py` | `Arg`/`arg`, `OneOf`, `Verb`; argument types (`positive_int`, `nonnegative_int`, `bounded_int`, `smoothing`); shared flag specs (the reserved short-flag table); `attach` |
 | `context.py` | `CliError`, `exit_code_for`, `user_errors`; `note` / `progress` / `emit_json`; `effective_config`; `open_session`, `resolve_probes`; name resolution; `check_steering`, `parse_layers` |
 | `config_file.py` | `ConfigFile` (setup-YAML schema, one validator per key in `_VALIDATORS`), `compose`, `ensure_vectors_installed`, `ConfigFileError` |
-| `alpha_grid.py` | `parse_alpha_list` for `experiment fan` grids |
+| `alpha_grid.py` | re-exports `parse_alpha_list` and `AlphaListError` from `drowse/base/alpha_grid.py` |
+| `local.py` | `local_request` (HTTP to `127.0.0.1`, bearer from `DROWSE_API_KEY`), `LIVE` (`-P/--port`, default 8000, and `-j/--json`) |
 | `verbs/<group>.py` | one `GROUP: Verb` tree per group, its `run_*` runners, local helpers |
 
 ## Parser and dispatch
@@ -29,6 +31,8 @@ and default.
 - Bare `drowse` or a bare group prints that level's help and exits 0; an unknown verb is an
   argparse error (2). There is no bare-model fallback: `drowse google/gemma-2-2b-it` is an
   argparse error.
+- On `experiment envelope`, `parse_args` joins a negative grid to its flag
+  (`--alphas -1:1:0.1` → `--alphas=-1:1:0.1`) before argparse sees it.
 - Building the parser is torch-free: verb modules import only torch-free modules at top level
   (`drowse.cli.*`, `drowse.errors`, `drowse.lens.key`) and runners import the engine in their
   bodies (`test_help_does_not_import_torch`).
@@ -57,15 +61,15 @@ exactly one JSON document (`emit_json`).
 
 ## Config loading
 
-`-c/--config PATH` (repeatable) and `-s/--strict` ride `serve` and the three `experiment`
-verbs. `effective_config(args, *, default_max_tokens=1024, yaml_vectors=False)` composes
+`-c/--config PATH` (repeatable) and `-s/--strict` ride `serve`, `experiment` and
+`witness replay`. `effective_config(args, *, default_max_tokens=1024, yaml_vectors=False)` composes
 `$DROWSE_HOME/config.yaml` (if present) then each `-c` file field by field, later wins
 (`vectors` replaced, not concatenated). Precedence: CLI > YAML > runner default.
 
 | Field | Rule |
 |---|---|
 | `model` | fills only an omitted positional (`serve`, `transcript run`); `transcript run` then falls back to the transcript's `model_id` |
-| `max_tokens` | `--max-tokens` defaults to `None`; floors: `serve` 1024 (no flag), `fan` and `transcript run` 256, `naturalness` 128; elsewhere `open_session` uses 1024 |
+| `max_tokens` | Runner defaults when unset are `serve` 1024 (no flag), `fan` and `transcript run` 256, `naturalness` and `reflex` 128, `envelope` 32, `xray` 24 |
 | `compile`, `cuda_graphs` | YAML `true` switches on; YAML cannot switch off a CLI flag |
 | `return_top_k` | fills `--top-k-alts` when unset |
 | `temperature`, `top_p`, `thinking`, `system_prompt` | YAML-only session defaults (`system_prompt` via `from_pretrained`, the rest rebind `session.config`) |
@@ -87,14 +91,17 @@ opt-in), and parses `vectors` at load. `config validate FILE` adds
 from `device`, `dtype`, `quantize`, `system_prompt`, `max_tokens`, `dls = not --no-dls`,
 `compile`, `cuda_graphs`, `return_top_k`, closed on exit.
 
-- `roster=True` only for verbs that read probe readings (`serve`, `experiment fan`,
-  `experiment transcript run`). `-p`: unset or `all` gives `None` (tagged concept axes plus
+- `serve`, `experiment fan` and `experiment transcript run` pass `roster=True`.
+  `experiment xray` and `witness replay` pass `roster=bool(args.probes)`.
+  With the roster enabled, unset `-p` or `all` gives `None` (tagged concept axes plus
   already-fitted bundled multi-node manifolds), `none` or empty `[]`, categories verbatim.
   Everything else constructs with `probes=[]`, which also skips construction-time neutral
   capture and fits.
-- `-d/-q/--dtype` (`MODEL_LOAD`) exist on exactly the verbs that load weights: `serve`,
-  `manifold extract|generate|fit`, `template score`, `lens fit|top|decompose`, `sae train`,
-  `unit read|top|find|stats`, every `experiment` verb. `manifold transfer` has none but loads
+- `-d/-q/--dtype` (`MODEL_LOAD`) apply to `serve`,
+  `manifold extract|generate|fit|compile|platonic-transfer`, `pack export archive`,
+  `witness replay`, `template score`, `lens fit|top|decompose`, `sae train`,
+  `unit read|top|find|stats|transfer-circuit` and every `experiment` verb.
+  `manifold transfer` has none but loads
   a model (default device and dtype) when it must capture a missing neutral cache. `--dtype`
   is long-only and reaches the loader and the model-source fingerprint, so fit identity
   records the dtype and the no-op proofs key on it.
@@ -145,11 +152,18 @@ affine fit folds.
 
 ## `serve` startup
 
-Bind check, `effective_config(yaml_vectors=True)`, model check, parse `-S`,
+`--backend torch` is the default. `--backend mlx` uses checkpoint precision
+on Metal. `--kv-policy default` leaves KV unchanged and `gt-kv-4bit` passes
+a `GTKVPolicy` for MLX full attention. After the bind check,
+`--remote HTTPS_ORIGIN` starts `ModalProxy` with `DROWSE_REMOTE_API_KEY`
+and skips local model setup. It requires loopback, no positional model
+and no `--cors`. Both paths pass uvicorn `ws_max_size`, `ws_ping_interval`
+(20 s) and `ws_ping_timeout` (`None`) from `server/ws_stream.py`.
+
+Local startup runs the bind check, `effective_config(yaml_vectors=True)`, model check, parse `-S`,
 `open_session(roster=True)`, `enable_live_lens`, `select_s_lens`, `preflight_steering`,
 `create_app`, `warm_up` (`--compile` only), `enable_live_sae` (not with `--no-web`),
-`uvicorn.run` (with `server/ws_stream.py`'s `ws_max_size` and keepalive: pings every 20 s, no
-pong timeout). Lens, SAE and warm-up failures are narrated and never block startup.
+`uvicorn.run`. Lens, SAE and warm-up failures are narrated and never block startup.
 
 - Lens sources precede the preflight because `jlens/<word>` and `slens/<word>` atoms resolve
   against selected sources. `preflight_steering` enters and leaves `session.steering(expr)` once
@@ -177,7 +191,7 @@ One letter, one long form, tree-wide (`test_short_flags_keep_one_meaning_tree_wi
 | `-P` | `--port` | `-C` | `--cors` | `-k` | below |
 
 - `-k` is double-booked: `--api-key` on `serve`, `--top-k` on `lens top|decompose` and `unit
-  read|top|find`; they never share a parser.
+  read|top|find` and `adapter collide`. They never share a parser.
 - `-s` is always `--strict`, about something per verb: unresolvable steering references
   (config), identical layer coverage (`manifold bake`), probe-roster drift (`transcript run`).
 - `pack push` keeps `--private` and `--dry-run` long-only (it is the one publishing verb, and
@@ -188,6 +202,10 @@ One letter, one long form, tree-wide (`test_short_flags_keep_one_meaning_tree_wi
 Semantics the flag help does not carry.
 
 **manifold**
+- `compile MODEL SELECTOR --texts FILE` distills a fitted teacher into scanners.
+  `--domain` and `--layer-band` select features and depth, `--out-dir` the destination.
+- `platonic-transfer ARCHIVE_OR_NAME -m MODEL` evaluates held-out anchors.
+  A `.drowse` suffix selects a file. `--save` publishes the transferred variant.
 - `extract CONCEPT [CONCEPT]`: one argument is monopolar or a dotted `pos.neg`, two are poles;
   an `ns/` prefix on the first picks the namespace. `--sae` and `--role` are exclusive;
   `--role` bakes into the corpora and reports a `:role-<slug>` name. `-f` re-authors the
@@ -214,7 +232,9 @@ Semantics the flag help does not carry.
   print a matrix; `tag:` / `namespace:` / `all` expand and keep a `:variant` suffix. `why`
   histograms the folded direction's per-layer norm in 16 buckets.
 
-**pack** is pure IO except `install`, `search`, `push` and an `hf` refresh (Hub). `rm` needs
+**pack** loads a model for `export archive NAME --with-anchors -m MODEL`.
+Plain archive export needs no weights. `install`, `search`, `push` and an
+`hf` refresh can contact the Hub. `rm` needs
 `-y` in every namespace including `default/` (likewise `template rm`, `lens rm`, `sae rm`;
 nothing prompts). `push --variant` defaults to `raw` (SAE variants opt-in), `clear --variant`
 to `all`. `refresh -m` drops only that model's tensors; otherwise `local` is skipped, bundled
@@ -262,6 +282,8 @@ verb that loads a model, and has no `-c`.
   `neurons` with `unit`, `pole`, `coeff`).
 
 **unit** (reads and catalog: `drowse/units/AGENTS.md`)
+- `transfer-circuit SIGNATURE_JSON -m MODEL --contrasts FILE` matches within
+  `--depth-tolerance` and tests joint ablation against `--n-null-circuits`.
 - `read UNIT -m` (`L8/mlp344`, `L20/Q17`, `L3/ov165`, `L7/qk440`,
   `L5/MLP12`) prints a neuron per pole (writes at `out`, fires on at `mid`, each an S line
   then an R line) with scalars, firing and catalog label; a head's copies, suppressions,
@@ -288,6 +310,35 @@ and an uncovered `--layer` exits 2.
 loom sibling per grid row with `-S` composed under each. `transcript run` prints
 `Transcript.replay` fail-fast (the library's `isolate=True` is not exposed). `naturalness`
 prints `fit.naturalness.evaluate` and runs without a probe roster.
+
+- `envelope` scans one selector over `--alphas` and `--prompts`.
+  `null-test` compares its lift to random writes using `--template` with
+  optional `--value` or a `--prompts` JSON file with prompts and two completions.
+- `counterbalanced` scores a JSON spec under `crossed_s4` or `multi_foil`.
+  `xray` runs selected model checks with optional `--html` and `--seal`.
+- `backfill` replays a probe on a saved tree path and writes the tree to
+  `-o`. `reflex` uses `generate_with_reflex` for `anti_collapse`,
+  `verify_pause` or `branch_on_doubt`.
+
+**witness**
+
+`seal SPEC -o PATH` packages a JSON specification. Offline `verify PATH`
+prints JSON and exits 1 unless the verdict is `PASS`. `replay MODEL PATH`
+checks for `PASS` or `FAIL_CLAIM` before loading weights for stateless replay.
+
+**adapter**
+
+`audit PATH...` reads factors on CPU. The remaining verbs use `LIVE`.
+`ls`, `load` and `unload` manage mounts. `load` sends an absolute server
+path. `collide` scans texts or previews a repair with `--mode`.
+`leakage` reads `--basis` and `--heldout` JSON on the client.
+
+**memory**
+
+All verbs use `LIVE`. `parity` compares cold and cached suffix logits.
+`transplant` selects donor and recipient, component, layers, KV heads and
+span. `sidecar status|attach|reset` controls the register bank.
+`sidecar save|load PATH` transfers safetensors with file IO on the client.
 
 ## Not in the CLI
 

@@ -37,6 +37,12 @@ def export_anchored_pack(
     *,
     prompts: Sequence[str] | None = None,
 ) -> Path:
+    """Export one installed raw manifold with portable anchors as a .drowse v2 archive.
+
+    Use shipped defaults or supply 8–1024 distinct nonblank prompts with
+    enough training rows for the fitted rank. The anchor manifest (1 MiB)
+    includes the prompt texts. Projections must fit in under 250 KB.
+    """
     folder = _installed(name)
     key = f"{folder.parent.name}/{folder.name}"
     anchors = extract_portable_anchors(host, key, anchor_prompts=prompts)

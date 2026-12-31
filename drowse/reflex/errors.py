@@ -1,3 +1,5 @@
+"""Request errors for reflex control, calibration and replay."""
+
 from drowse.errors import RequestError
 
 

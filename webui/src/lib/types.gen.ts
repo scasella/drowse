@@ -232,6 +232,12 @@ export interface ChoiceScores {
   choices: ChoiceScore[];
 }
 
+/**
+ * Source units, ordered matching probes and joint ablation effect sign.
+ *
+ * The target reuses these prompts for matching only. Held-out
+ * ``contrast_items`` must have strictly disjoint prompt texts.
+ */
 export interface CircuitSignature {
   source_model_id: string;
   n_layers: number;
@@ -240,6 +246,13 @@ export interface CircuitSignature {
   effect_sign: -1 | 0 | 1;
 }
 
+/**
+ * One-to-one unit matches and held-out changes in positive-minus-negative
+ * log-probability margins under joint ablation.
+ *
+ * Only shifts strictly in the predicted direction count as hits. The
+ * one-sided p-value counts tied or better rates from random circuits.
+ */
 export interface CircuitTransferReport {
   source_model_id: string;
   target_model_id: string;
@@ -1741,6 +1754,14 @@ export interface TransferredLayer {
   cross_covariance_singular_values: number[];
 }
 
+/**
+ * Greedy continuation and first-step margin change relative to S_00.
+ *
+ * ``projected_mse`` averages squared, scaled recipient-query projections of
+ * cached key differences from the donor, centered over positions per head.
+ * ``projected_recovery`` is 1 - projected_mse / S_00 projected_mse, or
+ * ``None`` for zero baseline error or unavailable attention measurements.
+ */
 export interface TransplantArm {
   token_ids: number[];
   text: string;
@@ -1752,6 +1773,13 @@ export interface TransplantArm {
   projected_recovery: number | null;
 }
 
+/**
+ * Shared query, extended span, margin token pair and named transplant arms.
+ *
+ * S_00 is the untouched recipient. A single swap uses its component name.
+ * Factorial S_10 swaps attention KV, S_01 swaps both DeltaNet states and
+ * S_11 swaps both families.
+ */
 export interface TransplantResult {
   query_position: number;
   query_token_id: number;
@@ -1977,6 +2005,12 @@ export interface UnitScaleJSON {
   value: number;
 }
 
+/**
+ * Normalized probe profile and relative depth of a softmax Q head or gated OV neuron.
+ *
+ * ``effect_sign`` records the sign of the mean ablated minus baseline
+ * log-probability margin on the source probes.
+ */
 export interface UnitSignature {
   unit: string;
   kind: "head" | "ov";

@@ -29,6 +29,16 @@ Component = Literal["pre_rope_K", "V", "full_KV", "deltanet_recurrent", "deltane
 
 @dataclass(frozen=True)
 class StateTransplantSpec:
+    """Select pre_rope_K, V or full_KV for attention, deltanet_recurrent or
+    deltanet_conv for one DeltaNet state, or factorial to cross both families.
+
+    ``followers`` extends the half-open span's stop before the final query.
+    With ``write_mask_before``, patch live attention projections and build
+    DeltaNet state from recipient history followed by the donor span. Otherwise
+    copy completed cache entries and use donor history for DeltaNet. Factorial
+    attention swaps always use the completed cache to isolate recurrence.
+    """
+
     component: Component = "full_KV"
     layers: tuple[int, ...] | None = None
     kv_heads: tuple[int, ...] | None = None
@@ -38,6 +48,14 @@ class StateTransplantSpec:
 
 
 class TransplantArm(TypedDict):
+    """Greedy continuation and first-step margin change relative to S_00.
+
+    ``projected_mse`` averages squared, scaled recipient-query projections of
+    cached key differences from the donor, centered over positions per head.
+    ``projected_recovery`` is 1 - projected_mse / S_00 projected_mse, or
+    ``None`` for zero baseline error or unavailable attention measurements.
+    """
+
     token_ids: list[int]
     text: str
     logit_margin: float
@@ -49,6 +67,13 @@ class TransplantArm(TypedDict):
 
 
 class TransplantResult(TypedDict):
+    """Shared query, extended span, margin token pair and named transplant arms.
+
+    S_00 is the untouched recipient. A single swap uses its component name.
+    Factorial S_10 swaps attention KV, S_01 swaps both DeltaNet states and
+    S_11 swaps both families.
+    """
+
     query_position: int
     query_token_id: int
     span: list[int]

@@ -38,6 +38,11 @@ def _code_lines(lines: list[str]) -> Iterator[str]:
 
 
 def features(text: str, domain: str) -> dict[str, float]:
+    """Extract Tier 1 counts and domain features from one document.
+
+    Prose adds lexical statistics including entropy in bits, trace counts
+    events and repeated lines, and code uses a reduced indentation tree.
+    """
     words = re.findall("[a-zA-Z_][a-zA-Z_0-9]*", text)
     counts = Counter(w.lower() for w in words)
     n = len(words)
@@ -115,4 +120,5 @@ def features(text: str, domain: str) -> dict[str, float]:
 
 
 def linear(row: dict[str, float], bias: float, weights: dict[str, float]) -> float:
+    """Return bias plus the weighted sum of features. Every weighted key must be present."""
     return bias + sum(row[key] * value for key, value in weights.items())

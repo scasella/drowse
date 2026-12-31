@@ -27,7 +27,8 @@ npm run build
 git diff --exit-code ../drowse/web/dist
 ```
 
-`npm run check` runs Svelte/TypeScript checks, the theme-token validator and the Logprob ratchet.
+`npm run check` runs Svelte/TypeScript checks, the theme and runtime boundary
+checks, and the Node test suites.
 `npm run build` wipes and regenerates the committed production bundle. CI repeats
 both commands and fails if the rebuilt bundle differs.
 
@@ -42,12 +43,12 @@ seams it swaps; keep shared code behind `lib/runtime/client.ts` (enforced by
 
 ## Application shape
 
-The header holds the rooms as routes: Workbench, Units, Lens, Probes, Artifacts
-and Model. The workbench is three regions: the thread (the loom as the path you are
-on, and earlier chats), the page (the conversation or the loom's map) and the
-Inspector, which shows what is selected (a token's drilldown and anatomy, a
-probe, a unit) and, with nothing selected, the instruments; a steering term
-opens under the recipe's chips and leaves the Inspector as it was.
+The header routes to Workbench, Units, Lens, Probes, Artifacts, Memory and
+Model, subject to runtime support. Workbench has three regions. The thread
+shows the current path and earlier chats. The page shows the conversation
+or the loom's map. The Inspector shows the selected token, probe or unit,
+or the instruments when nothing is selected. A steering term opens under
+the recipe's chips and leaves the Inspector as it was.
 From 1240 px the regions sit side by side; narrower it is Page | Inspector with
 the thread folded over the page; on a phone it is one column with the
 Inspector as a sheet. Units, Lens and Probes read the conversation at one
@@ -57,6 +58,15 @@ Artifacts is where what they read with is fitted, fetched, built and
 installed, and every setup link leads to its section. A tool a room hosts
 opens in that room; any other opens as a dialog over the page. The command
 palette is the header's search (⌘K, or **Menu → Search everything**).
+
+In Workbench, **Compare base vs. LoRA** aligns adapter effects with tokens.
+The Inspector's **Reflexes** controls can stop a collapsing reply, pulse
+temperature or pause on a probe reading. **Memory** (`#/memory`) checks
+cache parity, runs state transplants and manages register memory.
+**Artifacts → Compile** distills a probe into a scanner and **Adapters**
+manages LoRA mounts. **Model → Health** shows backend diagnostics.
+**Model → Witness** runs X-Ray and seals, verifies or replays evidence.
+Offline verification stays available during generation.
 
 The steering recipe is chips over the composer, with the term editor in place
 under them, and it is the one place steering lives: "+ Steer" picks every kind
@@ -71,12 +81,16 @@ cannot draw stays a single read-only chip.
 ```text
 src/
   main.ts, App.svelte   runtime install and mount; the shell (header, rooms, dialog host)
-  panels/workbench/     the workbench and its thread
-  panels/inspector/     the Inspector, the instruments, the unit view
-  panels/rooms/         the Units, Lens, Probes, Artifacts and Model rooms; the token strip
+  panels/workbench/     the workbench, its thread and AdapterCompare.svelte
+  panels/inspector/     the Inspector, instruments, ReflexControls.svelte and unit view
+  panels/rooms/         Units, Lens, Probes, Artifacts, MemoryRoom.svelte, ModelWitness.svelte, TokenStrip
+  panels/rooms/artifacts/  Compile.svelte, Adapters.svelte and artifact setup
   panels/               the page (Chat, RawBuffer), the recipe chips, the probe rack, loom/, rack/
   lib/steerActions.ts   the one way into the recipe
-  drawers/              one component per tool; token/ is the token drilldown
+  drawers/              tools including BackendHealth.svelte and the token/ drilldown
+  lib/witness/          offline bundle verification and metric recomputation
+  lib/stability.ts      strength dial zones and stabilityTrack
+  lib/download.ts       downloadBlob for client-side exports
   lib/runtime/          the RuntimeClient contract and the HTTP runtime
   lib/stores/           one $state slice per concern
   lib/steering/         the term editor's logic
@@ -119,7 +133,7 @@ route inventory into this file.
 ## Visual system
 
 The dashboard is drawn in Logprob, the Standard Logits design language, from the
-`@stdlogits/logprob` package, pinned at the v0.1.5 tag's GitHub tarball (its
+`@stdlogits/logprob` package, pinned at the v0.2.0 tag's GitHub tarball (its
 `DESIGN.md` is the design): white paper, two
 washes, three inks, one accent, no lines. The theme is auto (the system's look),
 light or dark, behind one theme button. The accent is depth, the ramp from

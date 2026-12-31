@@ -17,7 +17,7 @@ fit's folder transactions, no-op preflight and capture cache are in `fit/`.
 | `manifold_lifecycle.py` | clear/rm/refresh, `manifold_upstream`, `transfer_manifold`, `manifold_summary` |
 | `selectors.py`, `templates.py` | selector grammar, memoized index and its `selector_index()` for the core, `resolve_bare_atom` (drowse-core's ladder); `TemplateFolder`, `resolve_template` |
 | `bundled.py`, `bundled_probes.py` | `materialize_bundled_artifacts`; `bootstrap_probe_roster` |
-| `archive.py`, `install.py`, `hub.py`, `gguf.py` | `.drowse` v1, `install_manifold`, Hub repos, llama.cpp export |
+| `archive.py`, `install.py`, `hub.py`, `gguf.py` | `.drowse` v1 / v2, `install_manifold`, Hub repos, llama.cpp export |
 | `neutral.py`, `alignment.py` | neutral-activation cache + `load_neutral_whitener`; cross-model alignment cache |
 
 ## `$DROWSE_HOME`
@@ -26,10 +26,12 @@ fit's folder transactions, no-op preflight and capture cache are in `fit/`.
 config.yaml                          CLI/server defaults (cli/config_file.py)
 baseline_prompts.json                replaces drowse/data/baseline_prompts.json outright
 neutral_statements.json              replaces drowse/data/neutral_statements.json outright
+witness/                             sealed bundles, attestation logs and key (witness/AGENTS.md)
 templates/<ns>/<name>/template.json
 manifolds/<ns>/<name>/
   manifold.json
   nodes/NN_<label>.json              one JSON list of strings per node
+  anchors/{manifest.json,projections.safetensors}    installed v2 anchors
   <safe>[_sae-<enc>|_from-<enc>].safetensors + .json    raw / SAE-space / transferred fit
 {manifolds,templates}/<ns>/.locks/   every lock, outside the removable folder
 models/<safe>/
@@ -145,10 +147,13 @@ finished nodes across a crash.
 - `refresh_manifold` → `scoped` | `bundled` (re-copy manifest + corpus, keep
   fits) | `hf` (the repo's current default revision, not the pinned one) |
   `skipped`.
-- `transfer_manifold` checks the source against `preflight_transfer_manifold`'s
-  proof (tensor name + header layer roster) and its `model_fingerprint`, maps
-  through `geometry/transfer.py` (target whitener mandatory), nulls the
-  source-only capture and merge fields, and writes the `_from-` pair.
+- `transfer_manifold` takes an `alignment` map or a `PlatonicTransferReport`.
+  It checks the source fingerprint and any supplied preflight proof (tensor
+  name and layer roster). A portable report must match both model IDs and
+  frame ranks. `expected_nodes_sha256` must match the source fit and the
+  destination corpus, including when `source_folder` supplies a staged fit.
+  Both paths re-bake through `geometry/transfer.py` with the target whitener
+  and write the `_from-` pair.
 
 ## Selectors and templates
 
@@ -197,16 +202,28 @@ attaches multi-node defaults only if already fitted (keyed `default/<name>`).
 
 ## Distribution
 
-**`.drowse` v1**: a stored ZIP whose `pack.json` is `{format_version: 1, kind:
+**`.drowse` v1 / v2.** Export writes a stored ZIP. The v1 `pack.json` is
+`{format_version: 1, kind:
 "drowse-manifold", producer, primary: "manifolds/<ns>/<name>", template, source:
 {uri, repository, revision}}`. The reader needs `format_version`, `kind` and
-`primary`; the ZIP CRC covers corruption. Extraction keeps path safety
+`primary`. The ZIP CRC covers corruption. `ZIP_STORED` members must have
+identical compressed and uncompressed sizes. Extraction keeps path safety
 (canonical relative paths, no case-fold collisions, regular unencrypted entries)
 and the `DROWSE_ARCHIVE_*` bounds, extracts only the primary closure and the
-declared `template.json`, and ignores other entries. Tensors are validated when
-they load. Export carries the manifest (minus `LOCAL_STATE_KEYS`), corpora and
+declared `template.json` plus the v2 anchors, and ignores unrelated entries.
+Streamed sizes must match the declared lengths. Tensors are validated on
+load. Export carries the manifest (minus `LOCAL_STATE_KEYS`), corpora and
 every published fit with a current sidecar, and needs a namespace-qualified
 `template_ref`.
+
+With `portable_anchors`, export sets `PORTABLE_ARCHIVE_VERSION = 2`. The
+`pack.json` field `portable_anchors` maps `manifest` to `anchors/manifest.json`
+(≤ 1 MiB) and `projections` to `anchors/projections.safetensors`
+(≤ `ANCHOR_PROJECTIONS_MAX_BYTES = 249_999` bytes). Extraction rejects
+`anchors/` nested under the archive primary in either version. It validates
+the v2 pair and stages it inside the manifold for atomic promotion.
+`manifold_summary` reports `portable_anchors: true` when the installed anchor
+manifest exists.
 
 **Install** takes a `.drowse`, a local folder or `<owner>/<repo>[@rev]`; each
 stages a closure and `install_closure` applies one policy: destination

@@ -54,11 +54,12 @@ class RegisterTelemetry(TypedDict):
 
 
 class RegisterSidecar(nn.Module):
-    """Trainable slot addressing and discrete register writes, with a zero residual head.
+    """Untrained PyTorch memory prototype attached at ``sidecar_final_norm``.
 
-    Each forward reads the previous chunk only. Its pooled features update the
-    banks for the next forward. The hook is scoped to eager generation so that
-    unrelated fitting and replay cannot write to the persistent state.
+    Zero-initialized ``readback`` makes the residual update an exact identity
+    at initial attachment. Each forward reads the previous chunk only. Its
+    pooled features update the banks for the next forward. The hook is scoped
+    to eager generation so unrelated fitting and replay cannot write to state.
     """
 
     slots: torch.Tensor
@@ -145,6 +146,11 @@ class RegisterSidecar(nn.Module):
                                  sha256=self.state.digest(self.model_fingerprint))
 
     def export_state(self) -> bytes:
+        """Serialize slots and registers only, leaving the readback weights untouched.
+
+        Safetensors ``__metadata__`` stores ``format_version: "1"``, the
+        ``model_fingerprint`` and the state digest ``sha256``.
+        """
         meta = {"format_version": "1", "model_fingerprint": self.model_fingerprint,
                 "sha256": self.state.digest(self.model_fingerprint)}
         return save({"slots": self.slots.cpu(), "registers": self.registers.cpu()}, metadata=meta)
@@ -156,7 +162,10 @@ class RegisterSidecar(nn.Module):
         self.import_state(Path(path).read_bytes())
 
     def import_state(self, data: bytes) -> None:
-        """Validate the complete payload before publishing either tensor."""
+        """Restore both banks after checking shape, dtype, finiteness and safetensors
+        ``__metadata__`` (format_version "1", model_fingerprint and sha256).
+        Import resets activity and leaves the prototype's readback unchanged.
+        """
         try:
             tensors = load(data)
             size = int.from_bytes(data[:8], "little")

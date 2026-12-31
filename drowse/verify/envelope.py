@@ -36,7 +36,13 @@ class EnvelopeHost(TargetHost, Protocol):
 
 @dataclass(frozen=True)
 class EnvelopeThresholds:
-    """Hard limits in nats and token fractions. Caution begins halfway to a ceiling."""
+    """Hard limits in nats and token fractions. Caution begins halfway to a ceiling.
+
+    With a finite nonnegative baseline, the effective entropy floor is
+    ``min(entropy_floor, baseline_entropy * entropy_floor_ratio)``. This keeps
+    a confident, low-entropy baseline from triggering collapse at alpha = 0.
+    Set the ratio to ``None`` to use the absolute floor alone.
+    """
 
     kl_ceiling: float = 2.0
     repetition_ceiling: float = 0.5
@@ -77,6 +83,17 @@ class EnvelopeThresholds:
 
 @dataclass(frozen=True)
 class EnvelopePoint:
+    """Token-weighted measurements at one steering coefficient.
+
+    ``mean_kl`` (steered relative to baseline) and ``mean_entropy`` are in nats.
+    ``repetition_rate`` is the fraction of tokens in repeated trigrams.
+    ``perplexity`` is exp(mean negative log likelihood). ``target_shift`` is
+    the mean change in the target's Mahalanobis dual coordinate across layers.
+    ``naturalness_dist`` averages the Bhattacharyya distance derived from each
+    step's Hellinger distance to the behavior manifold. Optional measurements
+    are ``None`` when unavailable or nonfinite.
+    """
+
     alpha: float
     mean_kl: float | None
     repetition_rate: float
@@ -180,6 +197,12 @@ def _point(
     on_trial: Callable[[float, dict[str, float | None]], None] | None,
     baseline_entropy: float | None = None,
 ) -> EnvelopePoint:
+    """Aggregate per-prompt totals over generated tokens.
+
+    ``on_trial(alpha, totals)`` receives ``None`` for missing or nonfinite
+    scores. Only a nonfinite score adds ``"nonfinite": True``, so replay can
+    distinguish collapse from an optional read that was never requested.
+    """
     n = repeated = 0
     kl = entropy = nll = shift = distance = 0.0
     for prompt in prompts:

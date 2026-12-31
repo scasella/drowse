@@ -114,6 +114,12 @@ export default score;
 
 
 def sources(report: CompileReport) -> dict[str, str]:
+    """Return standalone scanner.py and scanner.mjs sources for Tier 1.
+
+    ``inspect.getsource(features)`` embeds the Python module and requires
+    features.py on disk. Keep the separate ``_JS`` implementation in sync
+    manually whenever the Python scanner changes.
+    """
     rule = json.dumps(dict(domain=report.domain, bias=report.tier1.bias, weights=report.tier1.weights), allow_nan=False)
     python = (
         inspect.getsource(features)
@@ -132,6 +138,11 @@ if __name__ == "__main__":
 
 
 def emit(report: CompileReport, out_dir: str | Path) -> None:
+    """Write both Tier 1 scanners and the full guard.json report to out_dir.
+
+    Emission is independent of the holdout verdict. Check ``tier1_saturated``
+    before relying on the exported rule.
+    """
     path = Path(out_dir)
     path.mkdir(parents=True, exist_ok=True)
     for name, code in sources(report).items():

@@ -1,3 +1,5 @@
+"""Request errors for probe distillation and rule export."""
+
 from drowse.errors import RequestError
 
 

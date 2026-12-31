@@ -18,6 +18,7 @@ catalogs. Unit ablation's hooks (`UnitOp`, `SparseUnitOp`) live in
 | `capture.py` | `UnitTap` (one forward hook per touched module, a device ring, post-forward values), `TapUnit`, `SCALE_FLOOR` |
 | `instrument.py` | `UnitsInstrument` (`session.units`), `UnitsRun` |
 | `reads.py` | `UnitReader` (static reads, `top`, `find`, `stats`), the result types (`MlpNeuronRead`, `HeadRead`, `OvNeuronRead`, `QkNeuronRead`, `ExpertRead`, `Firing`, `TopResult`, `FindResult`, ...), `ContrastCache`/`ContrastStats`, `own_token_z`, `copy_score`, `token_logits` (delegating `own_token_z`, `copy_score`, `head_ov_copy_z`, `null_subspace`, and `null_share` to `rslens.units`) |
+| `transfer.py` | `CircuitHost`, `ContrastItem`, `UnitSignature`, `CircuitSignature`, `CircuitTransferReport`, `extract_circuit_signature`, `match_and_transfer_circuit` |
 | `catalog.py` | the neuron-lens catalog: `fetch_catalog`, `catalog_status`, `list_catalogs`, `remove_catalog`, `UnitCatalog`, `CatalogBinding` (the session's view), `unit_url`, `LABEL_CREDIT` |
 
 Layer 7, beside `lens` and `sae`: imports `model`, `store`, `readout`, `lens` and
@@ -77,7 +78,7 @@ shards beside each layer's activations (`store/neutral.py`), loaded by
 | `neuron_mean` | `[d_ff]` | mean `act` over every real position `>= 1` |
 | `neuron_scale` | `[2, d_ff]` | neuron-lens `act_top` per pole: per document the largest `+act` (row 0) / `-act` (row 1) over positions `>= 1`; the median of the `UNIT_TOP_DOCS = 24` largest document maxima, clamped at 0 |
 | `head_mean` | `[n_heads, head_dim]` | mean `z_h` over positions `>= 1` |
-| `head_scale` | `[n_heads]` | `act_top` of the write norm `||W_O^h z_h||` (sandwich scale included) over positions `>= HEAD_SCALE_FROM = 16` |
+| `head_scale` | `[n_heads]` | `act_top` of the write norm `‖W_O^h z_h‖` (sandwich scale included) over positions `>= HEAD_SCALE_FROM = 16` |
 | `attn_scale` | `[2, n_heads*hd]` (`[2, 0]` ungated) | `act_top` per pole of each output-projection coordinate; its mean is `head_mean` flattened |
 | `expert_mean` | `[n_experts, d]` (`[0, d]` dense) | mean weighted expert output over positions `>= 1` (0 where not chosen) |
 | `expert_scale` | `[n_experts]` | `act_top` of the expert's output norm |
@@ -383,6 +384,20 @@ mtime, size; one `stat`) on every `get`, so a fetch or removal from another
 process (`drowse unit fetch` beside a running server) reaches the session at
 once, a cached "no catalog" included. A unit view takes `bound`, `url` and
 `reason` from one `view()`, so an unbound block says why.
+
+## Cross-scale circuit transfer
+
+`extract_circuit_signature` accepts softmax Q heads and gated OV neurons
+only. `_profiles` tokenizes raw prompts and projects neutral-relative writes
+onto the first distinguishing token contrast. `_margins` scores the full
+positive and negative completions on a chat-templated user turn.
+
+`match_and_transfer_circuit` ranks same-kind candidates by profile cosine in
+a band around each mapped depth. Bipartite matching with augmenting paths
+keeps assignments one-to-one. The joint mean-ablation test uses
+`contrast_items` whose prompts are strictly disjoint from the signature
+probes. Random circuits drawn from the same depth bands give the null
+distribution of directional hit rates. See `tests/units/test_circuit_transfer.py`.
 
 ## Tests
 

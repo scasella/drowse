@@ -16,6 +16,11 @@ if TYPE_CHECKING:
 
 @dataclass
 class ReplayReport:
+    """Exact match counts, fraction and maximum absolute drift across replay comparisons.
+
+    Logit drift remains ``None`` when no recorded logits were compared.
+    """
+
     total: int = 0
     exact_matches: int = 0
     exact_match_rate: float = 0.0
@@ -53,6 +58,12 @@ class ReplayReport:
 
 
 def replay_witness_bundle(session: Any, path: Source) -> ReplayReport:
+    """Replay a PASS or FAIL_CLAIM witness statelessly inside ``verification_scope()``.
+
+    Regenerate temporary null-arena directions from the recorded seed and
+    settings. Adapter receipts can select matching, already loaded adapters
+    only. Replay never loads paths supplied by an untrusted bundle.
+    """
     try:
         return _replay(session, path)
     except DrowseError:

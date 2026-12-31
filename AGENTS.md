@@ -105,9 +105,12 @@ pip install -e ".[dev]"            # editable + pytest/ruff/pyright/build; needs
 maturin develop --uv -r            # rebuild drowse._core after a Rust change
 # extras: sae (SAELens 6.x), hf (datasets: streamed lens/SAE corpora), gguf,
 #         cuda + flash (Linux/NVIDIA), research, notebook
+#         [mlx] (Apple Silicon), [remote] (HTTPS dashboard proxy)
 
 drowse serve [MODEL] [-S EXPR] [-p CATS...] [-H HOST] [-P PORT] [-k KEY] [-C ORIGIN]
+             [--backend torch|mlx] [--kv-policy default|gt-kv-4bit]
              [--no-web] [--no-dls] [--compile] [--cuda-graphs] [--top-k-alts N] [-c PATH] [-s]
+drowse serve --remote HTTPS_ORIGIN [-H LOOPBACK] [-P PORT] [-k KEY] [--no-web]  # DROWSE_REMOTE_API_KEY
 drowse manifold extract CONCEPT [CONCEPT] -m MODEL [--kind abstract|concrete|custom] [--system T]
                         [--role SLUG | --sae RELEASE] [--no-dls] [-f]   # ns/ prefix authors outside local/
 drowse manifold generate NAME --concepts C... -m MODEL [--kind K] [--system T] [--samples-per-prompt K]
@@ -120,16 +123,44 @@ drowse manifold fit TARGET -m MODEL [--layers L1,L2-L3|workspace|all] [--sae REL
 drowse manifold bake NAME "0.3 ns/a + 0.5 ns/b" [-m MODEL] [-s] [-f]   # offline, writes local/NAME
 drowse manifold merge NAME SRC... [--method M] [--description TEXT] [-f]
 drowse manifold transfer NAME --from SRC_MODEL --to TGT_MODEL [-f] [-j]
+drowse manifold platonic-transfer ARCHIVE_OR_NAME -m MODEL [--n-nulls N] [--seed S] [--save] [-j]
+drowse manifold compile MODEL SELECTOR --texts FILE [--domain auto|code|trace|prose]
+                        [--layer-band all|middle|late] [--out-dir DIR] [-j]
 drowse manifold compare CONCEPT... -m MODEL [-v] [-j]
 drowse manifold why CONCEPT -m MODEL [-j]
 drowse pack ls [--namespace NS] [-j|-v] | show NAME [-j] | search [QUERY] [-j|-v]
 drowse pack install TARGET [-a NS/NAME] [-f]     # ns/name[@rev] on the Hub, a folder, or a .drowse
 drowse pack push SEL [-a OWNER/NAME] [-m MODEL] [--variant raw|sae|all] [--private] [--dry-run]
 drowse pack rm SEL -y | clear SEL [-m MODEL] [--variant V] | refresh SEL [-m MODEL]
-drowse pack export gguf NAME [-m MODEL] [-o PATH] [--model-hint HINT] | export archive NAME [-o FILE]
+drowse pack export gguf NAME [-m MODEL] [-o PATH] [--model-hint HINT]
+drowse pack export archive NAME [-o FILE] [--with-anchors -m MODEL]
 drowse experiment fan MODEL PROMPT -g CONCEPT=A,B,C [-S EXPR] [--max-tokens N]
 drowse experiment transcript run PATH.yaml [MODEL] [--max-tokens N]
 drowse experiment naturalness MODEL PROMPT --manifold NAME -S EXPR [--compare-linear]
+drowse experiment envelope MODEL SELECTOR [--prompts TEXT...] [--alphas GRID] [--max-tokens N] [-j]
+drowse experiment null-test MODEL SELECTOR (--template NAME [--value TEXT] | --prompts FILE)
+                            [--n-nulls N] [--alpha A] [--seed S] [-j]
+drowse experiment counterbalanced MODEL SPEC_JSON [--protocol crossed_s4|multi_foil] [-S EXPR] [-j]
+drowse experiment xray MODEL [--checks CHECK...] [--seed S] [--no-envelope] [--max-tokens N]
+                       [-p CATS...] [-o FILE] [--html FILE] [--seal PATH]
+drowse experiment backfill MODEL SELECTOR TREE -o FILE [--leaf ID] [--max-nodes N] [-j]
+drowse experiment reflex MODEL PROMPT [--reflex anti_collapse|branch_on_doubt|verify_pause]
+                         [--probe NAME] [--threshold X] [--branches K] [--patience N]
+                         [--action stop|pulse] [--seed S] [--max-tokens N] [-o FILE] [-j]
+drowse witness seal SPEC -o PATH | verify PATH | replay MODEL PATH [-p CATS...]
+drowse adapter audit PATH... [-j]  # offline. Live adapter and memory commands take [-P PORT] [-j]
+drowse adapter ls | unload NAME
+drowse adapter load PATH [--name NAME] [--scale X] [--mlx-scale X] [--disabled]
+                    [--layers L...] [--sites SITE...] [--positions I...]
+drowse adapter collide NAME TEXT... [--old NAME] [--replace] [-k K] [--basis JSON]
+                       [--mode mask_positions|site_filter|input_nullspace|shift_centroid]
+                       [--sites SITE...] [--positions I...]
+drowse adapter leakage NAME --basis JSON --heldout JSON [--texts TEXT...]
+drowse memory parity PREFIX SUFFIX [-S EXPR]
+drowse memory transplant DONOR RECIPIENT [--component pre_rope_K|V|full_KV|deltanet_recurrent|deltanet_conv|factorial]
+                         [--layers L...] [--kv-heads H...] [--span START END] [--followers N]
+                         [--post-write] [--decision-cue-token ID] [--max-new-tokens N]
+drowse memory sidecar status | attach [--slots 16|32] | save PATH | load PATH | reset
 drowse template create NAME --slot TOKEN --values V... --contexts PATH [--description TEXT] [-f]
 drowse template ls | show NAME | rm NAME [-y] | score NAME -m MODEL [-S EXPR] [--by sum|mean]
 drowse lens fit MODEL [--kind r|j|s|k] [--sites out,mid] [--corpus FILE | --hf-corpus REPO[:CFG][@REV][,K=V...]...]
@@ -145,9 +176,12 @@ drowse sae ls MODEL | show MODEL [SRC] | use MODEL SRC | rm MODEL [SRC] [-y]
 drowse config show [-c PATH...] [--no-default] [-m MODEL] | validate FILE
 drowse unit read UNIT -m MODEL [-k K] [--hide-hubs] | stats UNIT -m MODEL      # L8/mlp344, L20/Q17, L3/ov165, L7/qk440, L5/MLP12
 drowse unit top TOKEN -m MODEL [--by writes|fires] [--layers L] [-k K] | find SELECTOR -m MODEL [-k K] [--layers L]
+drowse unit transfer-circuit SIGNATURE_JSON -m MODEL --contrasts FILE [--n-null-circuits N]
+                             [--depth-tolerance N] [--seed S] [-j]
 drowse unit fetch MODEL [-f] | ls [MODEL] | rm MODEL -y        # neuron-lens catalog: every model it releases
 
 pytest -q -m "not gpu"             # the CI suite (CPU)
+pytest -q -m mlx                   # live Apple Silicon smoke, set DROWSE_TEST_MLX_MODEL
 pytest -q -n auto -m "not perf"    # everything this machine can run
 pytest -m perf -p no:xdist         # the throughput gates, serially
 PYTHONPATH=~/Work/melatonin/python:~/Work/melatonin/python/build pytest -q -m melatonin -p no:xdist tests/melatonin   # live melatonin parity (Mac)
@@ -180,24 +214,39 @@ nodes); one injection kernel; coefficients as the only steering knob besides
 
 Packages are layered lowest first; a lower layer that needs a higher object
 takes it through a narrow `Protocol` and injection. `drowse/__init__.py` is the
-public facade.
+public facade. Packages spanning several layers list their lower-level
+primitives separately from operations that import higher layers lazily.
 
 | Layer | Package | Owns |
 |---|---|---|
 | 0 | `errors.py`, `naming.py`, `events.py`, `_core` | the error family; canonical names, `RESERVED_NAMESPACES` (`jlens`, `slens`, `sae`; `is_reserved_namespace` adds a unit's layer, `L<int>`), unit references named as neuron-lens.com addresses them (`L8/mlp344`, `L3/ov165`, `L7/qk440`, `L20/Q17`, `L21/V19`, `L24/MLP17`); the synchronous `EventBus`; the drowse-core extension (`_core.pyi` types it) |
-| 1 | `base/` | torch-free primitives: paths and `$DROWSE_HOME`, atomic writes and artifact locks, shards, staging, Hub access, `SourceFamily`, `ExclusiveGuard`, LRU |
-| 2 | `geometry/` | pure tensor math: frames, domains, RBF, the kernel, whitener, topology, fold/`Profile`, transfer |
+| 1 | `base/` | torch-free primitives: paths and `$DROWSE_HOME`, atomic writes and artifact locks, shards, staging, Hub access, `SourceFamily`, `ExclusiveGuard`, LRU, shared alpha grids (`base/alpha_grid.py`) |
+| 1 | [`substrates/`](drowse/substrates/AGENTS.md) | pass-major depth grids and explicit readout dictionaries |
+| 2 | [`witness/`](drowse/witness/AGENTS.md) | offline bundles, metric recomputation, verification and audit store |
+| 2 | [`backends/`](drowse/backends/AGENTS.md) | `ModelBackend` protocol, residual `ProgramExecutor` and GT-KV codec |
+| 2 | `geometry/` | pure tensor math: frames, domains, RBF, the kernel, whitener, topology, fold/`Profile`, transfer including portable anchors (`geometry/platonic.py`) |
 | 3 | `model/` | loading, fingerprints, layer discovery, logits path, layer selectors, chat traits, roles, scene grammar, compile/StaticCache |
+| 4 | [`adapters/`](drowse/adapters/AGENTS.md) | LoRA loading, mounts, factor audit, collisions and leakage |
+| 4 | `backends.mlx_backend` | native MLX decoder and cache |
+| 4 | [`memory/`](drowse/memory/AGENTS.md) | cache lineage, RoPE canary and register sidecar |
 | 4 | `store/` | manifold folders and schema, selectors and the bare-atom ladder, templates, bundled materialization, archive, install, Hub, GGUF export, neutral/alignment caches |
 | 5 | `steering.grammar`, `.terms`, `.triggers` | the expression language and its IR |
 | 6 | `readout/` | instrument contract, `Monitor`/`GeometryInstrument`, capture planner, roster, measurement envelope |
-| 7 | `lens/`, `sae/`, `units/` | the Jacobian lens, SAE and units families |
+| 7 | `lens/`, `sae/`, `units/` | the Jacobian lens, SAE and units families, circuit matching (`units/transfer.py`) |
 | 8 | `steering.composer`, `.hooks` | scopes, resolution, composition, lowering, gains, hooks |
+| 8 | `substrates.domain_lens` | model vocabulary via `VocabDictionary.from_model` and the lens read path |
+| 8 | [`reflex/`](drowse/reflex/AGENTS.md) | per-step rules and divergence consumed by decode |
+| 9 | `backends.torch_backend`, `backends.mlx.session` | torch executor and MLX session bridge over steering and adapter contracts |
 | 9 | `generation/` | decode loop and sampler, rendering, prefix cache, compile routing, `ReadPlane`, results, scoring |
-| 10 | `fit/` | the extraction pipeline, corpora, capture, publish, preflight, neutral compute, bake, transfer, naturalness |
+| 10 | `memory.transplant`, `memory.lineage` | state transplants and cold replay parity over generation |
+| 10 | `fit/` | the extraction pipeline, corpora, capture, publish, preflight, neutral compute, bake, transfer (portable workflows in `fit/platonic.py`), naturalness |
+| 11 | [`verify/`](drowse/verify/AGENTS.md) | stability envelopes, matched nulls and counterbalanced trials |
 | 11 | `loom/` | the conversation tree, recipes and `compose_call`, cast, ops, token replay, diff, filter, transcripts |
+| 12 | [`compile_out/`](drowse/compile_out/AGENTS.md) | teacher capture over loom replay, sparse distillation and scanner emission |
+| 12 | `reflex.backfill`, `reflex.rules.generate_with_reflex` | path replay, publication and scored forks through the session API |
+| 12 | `witness.capture`, `witness.replay`, `witness.xray` | live evidence capture, replay and model checks over verification |
 | 12 | `session/` | `DrowseSession`, the engine, batch runs, registry, neutral baseline, extraction glue |
-| 13 | `cli/`, `server/`, `web/`, `notebook/` | frontends |
+| 13 | `cli/`, `server/`, `web/`, `notebook/`, `backends.modal_proxy` | frontends and the loopback dashboard proxy |
 
 `store` sits below the grammar because `parse_expr` resolves bare atoms
 against installed manifolds; the grammar, layer selectors, naming rules and
@@ -228,6 +277,21 @@ queueing. Artifact-producing work refuses inside a steering scope
 (`SteeringComposer.assert_unsteered`), since the hooks would bake into the
 artifact.
 
+**Audit-ticket isolation.** A `drowse_audit_v1*` bearer is scoped to one
+bundle and any workspace revision pin. It authorizes only
+`POST /drowse/v1/witness/{verify,replay,sign}`. WebSockets refuse it.
+Signing appends a detached attestation and leaves the bundle and loom intact.
+
+**Adapter path confinement (`DROWSE_ADAPTER_ROOT`).** When configured,
+`/drowse/v1/adapters/load` checks the resolved source, weights and config
+against the root, including symlink targets. Base artifact producers use
+`_assert_base_model` to refuse active adapters as well as steering.
+
+**Pluggable backends.** PyTorch is the default. `--backend mlx` runs the
+native Metal decoder under the session's sampler and controls.
+`--remote HTTPS_ORIGIN` starts a loopback `ModalProxy` for the native API
+and dashboard stream, with a separate upstream key and no local model.
+
 **One path per job.** One extraction pipeline, one kernel, one grammar for
 Python, YAML, HTTP, CLI and recipes, one sampler (`generation/decode.py`), one
 error classifier (`server/errors.py::describe_error`), one layer-selector parser
@@ -246,7 +310,8 @@ other 4xx → 2, 5xx → 1.
 fields they use and ignore the rest, so dropping a field never strands a file;
 derived caches recompute instead of migrating. Cache identity (corpus, capture
 and model digests, `MANIFOLD_FIT_POLICY_VERSION`) decides when a fit is stale;
-files carry no integrity hashes. Bumping `MANIFOLD_FIT_POLICY_VERSION`
+fit files carry no integrity hashes. Witness bundles separately inventory
+their payloads. Bumping `MANIFOLD_FIT_POLICY_VERSION`
 (`geometry/manifold.py`) refits everything. Every `SamplingConfig` field is
 persisted in recipes. Pre-5.4 lens homes need `scripts/migrate_lens_v7.py`.
 Unit names are neuron-lens.com's addresses (`L8/mlp344`, `L20/Q17`); 6.0-6.2's
@@ -289,8 +354,8 @@ so long MPS loops drain the queue and guard against zero rows (`lens/fit.py`).
 
 **Testing.** Most tests run on CPU against a real `DrowseSession` on a tiny
 generated checkpoint (`tiny_session`); route tests that need no behavior use
-`tests.support.server.mock_session`. The GPU suite is one end-to-end smoke plus
-the throughput gates (`DROWSE_TEST_MODEL`, default SmolLM2-360M-Instruct). Add a
+`tests.support.server.mock_session`. Live MLX tests also carry `gpu`. The torch GPU suite runs one
+end-to-end smoke plus the throughput gates (`DROWSE_TEST_MODEL`, default SmolLM2-360M-Instruct). Add a
 regression test when a bug could quietly come back. Tests never touch the real
 home. CI runs ruff, pyright, the CPU suite in four parallel shards and the webui
 build with a dist-drift check; `main` takes direct pushes.
@@ -302,7 +367,9 @@ prompt/neutral overrides, `templates/`, `manifolds/<ns>/<name>/` and
 `models/<safe_model_id>/` (neutral activations, alignments, capture cache,
 `lens/`, `sae/`, `units/`: the contrast cache and the catalog binding). The
 full tree is in `drowse/store/AGENTS.md`; the lens, SAE and units subtrees in
-their packages. No conversation lives there: the dashboard keeps its library
+their packages. `$DROWSE_HOME/witness/` holds explicitly sealed evidence
+(including any sealed loom snapshot), `attestation.key` and per-digest
+attestation logs. Audit tickets stay in memory. The dashboard keeps its library
 in the browser (IndexedDB, autosaved between generations) and as backup
 downloads, and Python saves only to an explicit `LoomTree.save(path)`.
 
@@ -311,7 +378,9 @@ downloads, and Python saves only to an explicit `LoomTree.save(path)`.
 | `DROWSE_HOME` | relocates all state (there is no `cache_dir=`) |
 | `DROWSE_TRUST_REMOTE_CODE` | the only way to let the CLI/server run a model repo's Python |
 | `DROWSE_API_KEY` | bearer key when `--api-key` is not given |
+| `DROWSE_ADAPTER_ROOT` | optional directory boundary for HTTP adapter loading |
+| `DROWSE_REMOTE_API_KEY` | upstream bearer for `drowse serve --remote`, separate from the local key |
 | `DROWSE_STRICT_MODEL` | OpenAI/Ollama 404 on a model-name mismatch |
 | `DROWSE_MAX_REQUEST_BYTES` | request body cap (default 64 MiB) |
 | `DROWSE_MANIFOLD_CAPTURE_CACHE_GB` | fit capture cache bound (default 8) |
-| `DROWSE_TEST_MODEL`, `DROWSE_TEST_LIVE_TOKENIZERS` | test knobs (`tests/AGENTS.md`) |
+| `DROWSE_TEST_MODEL`, `DROWSE_TEST_MLX_MODEL`, `DROWSE_TEST_LIVE_TOKENIZERS` | test knobs (`tests/AGENTS.md`) |

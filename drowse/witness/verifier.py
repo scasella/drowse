@@ -33,6 +33,13 @@ INVALID = (ValueError, TypeError, KeyError, IndexError, AttributeError, Arithmet
 
 @dataclass
 class WitnessVerificationReport:
+    """Offline outcome with recomputed metrics, predicate results and findings.
+
+    Terminal statuses are PASS, FAIL_TAMPER (unreadable or invalid bundle),
+    FAIL_SPLIT_LEAK (overlap or missing registration), FAIL_RECOMPUTE_MISMATCH
+    (inconsistent metrics or invalid claims) and FAIL_CLAIM (false predicate).
+    """
+
     status: str
     tamper_detected: bool = False
     discrepancies: int = 0
@@ -95,6 +102,12 @@ def _same(a: Any, b: Any) -> bool:
 
 
 def verify_witness_bundle(path: Source) -> WitnessVerificationReport:
+    """Check integrity, splits, recomputed metrics and claims without a model.
+
+    Return a ``WitnessVerificationReport`` with the first failing stage or PASS.
+    Summary and claim keys accept the aliases S_4, S_2 and Δ_specific for
+    s4, s2 and delta_specific respectively.
+    """
     return verify_and_read(path)[0]
 
 

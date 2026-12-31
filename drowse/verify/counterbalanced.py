@@ -41,6 +41,12 @@ def _distinct(values: Sequence[str], minimum: int) -> None:
 
 @dataclass(frozen=True)
 class CrossedS4Item:
+    """One five-panel test of an official value against a foil.
+
+    Direct recall is followed by four rule panels crossing both clause
+    orders with both polarities of the mapping to destinations X and Y.
+    """
+
     authoritative_value: str
     foil_value: str
     dest_x: str
@@ -55,6 +61,12 @@ class CrossedS4Item:
 
 @dataclass(frozen=True)
 class MultiFoilItem:
+    """Rotate each non-authoritative candidate through the conflict role.
+
+    The query and destination mapping stay fixed across rotations.
+    ``entity_family`` groups related items for resampling.
+    """
+
     authoritative_value: str
     candidates: Sequence[str]
     query: str
@@ -77,6 +89,14 @@ class MultiFoilItem:
 
 @dataclass(frozen=True)
 class CrossedS4Result:
+    """Fraction passing direct recall and tracking the foil in all four panels (S4).
+
+    ``s2_dir0`` and ``s2_dir1`` require both polarities within one clause
+    order (official first and foil first, respectively), without recall.
+    A fixed clause preference can ace one order and fail the other, so
+    their absolute gap drives ``clause_bias_warning``.
+    """
+
     n_items: int
     recall: float
     s4: float
@@ -92,6 +112,13 @@ class CrossedS4Result:
 
 @dataclass(frozen=True)
 class MultiFoilResult:
+    """Mean conflict-destination probability minus the mean for other foils.
+
+    ``ungated_specificity`` averages all rotation contrasts. For
+    ``delta_specific``, an item failing direct recall on any rotation
+    contributes zero and remains in the denominator.
+    """
+
     n_items: int
     n_families: int
     recall: float

@@ -91,7 +91,11 @@ def spectrum(key: Site, pair: Factors) -> Spectrum:
 
 
 def audit_adapters(adapters: Sequence[Adapter | str | Path]) -> WeightAudit:
-    """Compare concatenated weights over the union of sites, zero-filling absent updates."""
+    """Compare concatenated weights over the union of sites, zero-filling absent updates.
+
+    The early, mid and late bands partition layers 0 through max_adapted_layer
+    across all supplied adapters. This offline comparison needs no model depth.
+    """
     loaded = [a if isinstance(a, Adapter) else load_adapter(a) for a in adapters]
     if not loaded:
         raise AdapterError("Select at least one adapter")

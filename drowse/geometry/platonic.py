@@ -28,6 +28,10 @@ _PARTIAL_MAX_P = 0.05
 
 
 class AnchorHost(Protocol):
+    """Provide prompt-ordered activation rows and a whitener for every selected
+    layer under an isolated verification scope, on either side of transfer.
+    """
+
     @property
     def model_id(self) -> str: ...
     @property
@@ -39,6 +43,8 @@ class AnchorHost(Protocol):
 
 
 class SourceHost(AnchorHost, Protocol):
+    """Supply a fitted raw manifold and default anchor texts for portable export."""
+
     def portable_manifold(self, key: str) -> Manifold: ...
     def anchor_prompts(self) -> list[str]: ...
 
@@ -49,6 +55,15 @@ def relative_depth(layer: int, count: int) -> float:
 
 @dataclass(frozen=True)
 class PortableAnchorBundle:
+    """Source coordinates for 8–1024 distinct, nonblank prompts in shared order.
+
+    Each layer stores fp32 [prompt, axis] projections and optional controls
+    [draw, prompt, axis]. The archive caps projections below 250 KB (249,999
+    bytes) and the anchor manifest at 1 MiB. Extraction budgets for at least
+    19 direction nulls when requested and feasible, since the minimum
+    one-sided p-value is 1 / (draws + 1), or 0.05 at 19 draws.
+    """
+
     source_model_id: str
     n_layers: int
     prompts: tuple[str, ...]
@@ -111,6 +126,12 @@ class PortableAnchorBundle:
 
 @dataclass(frozen=True)
 class TargetFrame:
+    """Target-layer frame aligned to one source layer using training anchors only.
+
+    ``basis`` holds Mahalanobis-orthonormal write rows and ``read`` their duals.
+    Singular values describe the training cross-covariance used for alignment.
+    """
+
     source_layer: int
     basis: Tensor
     read: Tensor
@@ -119,6 +140,15 @@ class TargetFrame:
 
 @dataclass(frozen=True)
 class PlatonicTransferReport:
+    """Held-out mean coordinate Pearson score and its transfer verdict.
+
+    UNIVERSAL_CONCEPT requires score >= 0.5 and prompt-shuffle p <= 0.01.
+    Otherwise PARTIAL_TRANSFER requires score > 0 and p <= 0.05. When
+    direction controls are present, both verdicts also require direction
+    p <= 0.05 and a score above the control mean. All other results are
+    MODEL_SPECIFIC_QUIRK.
+    """
+
     source_model_id: str
     target_model_id: str
     frames: dict[int, TargetFrame]

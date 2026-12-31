@@ -24,7 +24,16 @@ a Protocol-typed handle (`fit.pipeline.ModelHandle`: `model`, `tokenizer`,
 
 ## Construction
 
-`from_pretrained` = `model.load.load_model` → `CompiledRuntime.prepare`
+`from_pretrained` takes `backend="torch"` (default) or `"mlx"` and
+`kv_policy: GTKVPolicy | None = None` (compressed KV requires MLX).
+`self.backend` is the `TorchBackend` or `MLXBackend`, `self.rope_check`
+records the RoPE batch-row canary and `self.adapters` owns adapter mounts.
+MLX wraps the backend in `MLXSessionModel` and wires `MLXSteering` and
+`MLXAdapters`. It accepts devices `auto`, `mlx`, `mps` and rejects
+`compile`, `compile_mode`, `cuda_graphs` and explicit `dtype`. Any requested
+quantization must match the checkpoint.
+
+Torch runs `model.load.load_model` → `CompiledRuntime.prepare`
 (persistent offset and capture hooks go on before `torch.compile`; capture only
 when probes will attach) → `__init__`, which also wraps a pre-loaded model
 (`CompiledRuntime.for_model`, no compilation). `__init__` adopts the tokenizer's
@@ -40,8 +49,9 @@ the bundled concepts tagged in `PROBE_CATEGORIES` (fitting stale ones through
 `self.fit`) plus every bundled multi-node manifold *already* fitted (fitting
 `personas` would block startup for minutes); a list attaches those categories
 only; `probes=[]` attaches nothing and skips the neutral build.
-`close()` removes every hook the session attached, the permanent offset and
-capture hooks included, so a caller-owned model stays usable.
+`close()` calls `self.adapters.close()` and removes every hook the session
+attached, including permanent offset and capture hooks, so a caller-owned
+model stays usable.
 
 ## The exclusive section
 
@@ -67,6 +77,21 @@ scope before entering the exclusive section, not inside it. Artifact-producing
 work calls `SteeringComposer.assert_unsteered()`, and `NeutralBaseline.ensure`
 refuses to compute under an installed plan. The server's `asyncio.Lock` request
 serializer is separate.
+
+Base artifact producers use `_assert_base_model` to check both steering
+and active adapters. The following scopes also guard against re-entry
+during generation.
+
+- `verification_scope()` requires unsteered entry, suspends adapters and
+  the sidecar, swaps in a fresh prefix slot and restores the slot, last
+  result and token scores on exit. Registry `temporary_loads()` confines
+  lazy loads to the experiment.
+- `compiler_monitor(selector)` uses the same `temporary_loads()` guard and
+  `_assert_base_model` to yield a private teacher Monitor without authoring.
+- `reflex_scope()` reserves an unsteered session across related replays
+  or forks. `memory_scope(steering=None)` yields the eager model and steering
+  manager under current adapters, with optional steering and a temporary
+  prefix slot.
 
 ## Generation (`engine.py`)
 
@@ -99,16 +124,26 @@ user turn, never an empty assistant turn.
   `chat_traits.supports_thinking`. Readout width: per-call `return_top_k`, else
   the session default, else `DEFAULT_READOUT_TOP_K = 8`.
 
+`generate` and `generate_stream` accept `reflexes` for a single reply
+(`n=1`). Probe rules require attached geometry probes. The engine records
+the installed program, raw mode, generation config and forced-prefix flag
+in the transient `LoomNode.live_generation`.
+
 Decode routing: a **prefix-cache hit** decodes only the suffix and needs no
-`return_hidden`, no thinking and no term active in prefill (the cached prefix is
-unsteered). **StaticCache** applies when the runtime has it, graph capture is
+`return_hidden`, thinking, reflexes or sidecar. No term may be active in
+prefill (the cached prefix is unsteered). **StaticCache** applies when the runtime has it, graph capture is
 thread-safe, and steering is absent or entirely the static single-affine fast
 path; the total length is bucketed to 256 tokens so most requests share one
 allocation and one set of Dynamo guards. **The compiled module** runs only when
 the live hook topology matches the traced one (no transient capture or unit-tap
 hooks; steering absent, fast path, or lowered to the persistent offsets);
 otherwise the eager `_orig_mod` runs on a DynamicCache, avoiding a retrace per
-topology.
+topology. `self.adapters.active` also routes eagerly and excludes StaticCache.
+
+`attach_sidecar()` installs a PyTorch `RegisterSidecar` (by default an
+untrained prototype with zero readback). Its transaction spans generation
+and its hook wraps eager decode. It disables compiled execution, StaticCache,
+PrefixCache and FastBatchPath. `detach_sidecar()` leaves the banks intact.
 
 `TokenTap` is skipped when nothing consumes it (`ConsumerPlan.need_tap`), since
 it forces a per-step log-softmax and entropy sync. `on_token` is the public
@@ -116,11 +151,14 @@ six-argument callback `(text, is_thinking, token_id, logprob, top_alts,
 perplexity)`, which never receives measurements, or an internal `TokenConsumer`
 that gets each `TokenEvent` with the measurements it asked for.
 `generate_stream` runs `generate_one` on a worker thread; closing the stream
-cancels, joins and re-raises the worker's error. `cache_prefix` fills the
-**single** prefix slot (an entry-owned cache); it raises
-`PrefixCacheStateError` inside a steering scope, a mismatch misses (full
-prefill) rather than mis-hits, and a push or pop that leaves prefill steered
-clears it.
+cancels, joins and re-raises the worker's error.
+
+`cache_prefix` acquires `_model_exclusive` and fills the **single** prefix
+slot (an entry-owned cache). It raises
+`PrefixCacheStateError` inside a steering scope. A mismatch runs full
+prefill. A push or pop that leaves prefill steered clears the slot. `cache_lineage()` binds the entry to loaded weights, quantization,
+dtype, grammar or chat template, KV policy and static mode, adapter and
+sidecar state and any steering program active at prefill.
 
 ## Multi-row runs (`batch.py`)
 
@@ -149,9 +187,10 @@ by `fold_probe` are tracked weakly per key, so refits reach probes that never
 held a loaded manifold. Replacements are built before the first mutation.
 
 `ensure_manifold_loaded(key)` admits a tensor only when its sidecar is current,
-a `from-` variant's provenance matches, `role-<r>` was fitted uniformly with
+a `from-` variant's provenance matches (`method` must be
+`manifold_procrustes_transfer`), `role-<r>` was fitted uniformly with
 role `r` (and `raw` with none), `model_fingerprint` matches the live weights,
-and (except `baked`) `capture_sha256` recomputed against the live tokenizer,
+and (except baked and transferred fits) `capture_sha256` recomputed against the live tokenizer,
 chat template, role framing and baseline prompts matches, and the fit is current
 for the live corpus and fit policy. Every miss is `ManifoldNotRegisteredError`
 (404, refit hint; a stale fit's `StaleFitError` is chained), which the probe
@@ -185,6 +224,13 @@ outside it. A fit `adopt_fitted`s every in-memory consumer; a failed fit whose
 overrides rewrote the manifest, any `generate_manifold` (even part-way) and
 `bake` evict the folder's consumers. Frontends call
 `session.evict_artifact(ns, name)` after a folder changes on disk.
+
+**Portable transfer and replay.** `portable_manifold` prefers a fitted frame
+and falls back to folding a resident profile. `anchor_rows` pools raw texts
+at the last content token under verification. The archive embeds the texts,
+so `anchor_prompts()` uses shipped data and fixed sentences only, never
+`$DROWSE_HOME` overrides. `steering_program_json` lowers without installing
+hooks. `token_replayer` exposes the session's `TokenReplayer`.
 
 ## Reads
 

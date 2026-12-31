@@ -25,6 +25,11 @@ Site = tuple[int, str]
 
 @dataclass(frozen=True, eq=False)
 class Factors:
+    """LoRA update ``scale * (b @ a)`` with a [rank, d_in] and b [d_out, rank].
+
+    The loader transposes both MLX matrices with ``.T`` to match PEFT layout.
+    """
+
     a: torch.Tensor
     b: torch.Tensor
     scale: float
@@ -32,6 +37,12 @@ class Factors:
 
 @dataclass(frozen=True, eq=False)
 class Adapter:
+    """Normalized factors and decoder-relative paths indexed by (layer, site).
+
+    Sites usually use the projection's leaf name. GPT-2 keeps the local path
+    to distinguish attn.c_proj from mlp.c_proj within the same layer.
+    """
+
     name: str
     sha256: str
     format: str

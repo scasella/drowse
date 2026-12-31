@@ -11,6 +11,7 @@ plus the throughput gates.
 |---|---|
 | `pytest -q -m "not gpu" -n auto` | The CPU suite, about 40 s on Apple Silicon. CI runs it in four shards. |
 | `pytest -q -n auto -m "not perf"` | Everything this machine can run, GPU included. |
+| `pytest -q -m mlx` | Live MLX smoke test on Apple Silicon with `[mlx]` and `DROWSE_TEST_MLX_MODEL` set to an MLX checkpoint. |
 | `pytest -m perf -p no:xdist` | The four throughput gates, serially, on an idle machine (xdist workers skip `perf`). |
 
 `--strict-markers` and `xfail_strict` are on. Tests are in pyright's scope
@@ -30,11 +31,26 @@ at a scratch directory, so nothing reaches `~/.drowse`.
 | Marker | Meaning |
 |---|---|
 | `gpu` | Needs CUDA or MPS; CI deselects it. `tests/gpu/test_smoke.py` (extract → steer → generate, and the perf gates), plus the `mps` params in `tests/model/test_model_numerics.py` and `tests/generation/test_generation_metadata.py`. |
+| `mlx` | Live Apple Silicon MLX tests (also marked `gpu`). The live check in `tests/backends/test_gtkv_and_specs.py` skips without `DROWSE_TEST_MLX_MODEL`. |
 | `perf` | Wall-clock throughput, serial only: steered ≥ 85% of vanilla tok/s, ablation ≥ 80%, unit ablation ≥ 80%, the served dashboard ≥ 50% (about 63% on SmolLM2/MPS). |
 | `melatonin` | Live parity on melatonin-py (Metal/WebGPU), every test under `tests/melatonin/` (its conftest adds the marker); skipped when `melatonin_native` isn't importable, deselected in CI. Run with melatonin-py on `PYTHONPATH` (`~/Work/melatonin/python` and its `build/`) and `-p no:xdist`. `test_parity.py` runs torch CPU fp32 against the wire through `drowse/generation/melatonin.py` on tiny qwen3, gemma3_text and qwen3_moe checkpoints (per-layer `resid_post`, logits, 32 greedy tokens, frames, gate scores); `test_moe_prefill.py` the shut-gate MoE prefill at T = 512; `test_wire_roundtrip.py` melatonin's decoder on the emitted wire; `test_curved_kernel.py` the curved kernel against torch and the f64 reference. |
 
 Add a GPU test only for what a CPU run cannot show (device numerics, MPS
 kernels, throughput).
+
+The CPU suite also covers `tests/verify/`, `tests/witness/`, `tests/adapters/`,
+`tests/memory/`, `tests/compile_out/`, `tests/reflex/`, `tests/backends/` and
+`tests/substrates/`. The backend suite separates the live MLX check from
+CPU coverage of cache policy, proxy and program execution.
+
+## Dashboard tests
+
+In `webui/`, `npm test` runs the Node suites in `package.json`.
+`test:interface` includes `platonic`, `compile-reflex`, `verify`, `adapters`,
+`memory`, `substrates` and `witness-ui` (`scripts/<name>.test.mjs`).
+`test:state` and `test:lifecycles` cover stores and runtime lifetimes.
+`test:webmcp` includes `webmcp-witness.test.mjs` and `workspace-revision.test.mjs`.
+`npm run check` runs all four suites after static checks.
 
 ## Fixtures
 

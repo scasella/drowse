@@ -39,6 +39,7 @@ class AuditStore:
         self._snapshots: dict[str, bytes] = {}
 
     def retain(self, evidence: Evidence) -> str:
+        """Return a transient result ID. Evict runs FIFO above 32 runs or 128 MiB total."""
         size = len(canonical(vars(evidence)))
         if size > MAX_BYTES:
             raise WitnessError("Experiment too large for witness capture")
@@ -61,6 +62,7 @@ class AuditStore:
         return self.root / f"{digest}.drowse-witness.zip"
 
     def seal(self, evidence: Evidence, **kwargs: Any) -> Row:
+        """Persist a witness ZIP by SHA-256 and return its digest, filename and protocol."""
         data = bundle_bytes(**vars(evidence), **kwargs)
         digest = sha256(data)
         dest = self.path(digest)
@@ -81,6 +83,10 @@ class AuditStore:
         return self._read(digest)
 
     def open_uploaded(self, raw: bytes) -> AuditTicket:
+        """Issue a bearer ticket for an uploaded PASS or FAIL_CLAIM witness.
+
+        Uploads share the in-memory snapshot LRU (32 entries, 128 MiB total).
+        """
         if len(raw) > MAX_BYTES:
             raise WitnessError("Archive exceeds size limit")
         report = verify_witness_bundle(raw)
@@ -91,6 +97,7 @@ class AuditStore:
     def open(
         self, *, digest: str | None = None, revision: int | None = None, snapshot: Evidence | None = None
     ) -> AuditTicket:
+        """Issue a read-only drowse_audit_v1* bearer ticket for a seal or revision snapshot."""
         if digest is not None:
             self._read(digest)
             return self._issue(digest, revision)
@@ -123,6 +130,11 @@ class AuditStore:
             return self.path(ticket.bundle_sha256).is_file()
 
     def resolve(self, audit_id: str, revision: int) -> tuple[AuditTicket, bytes]:
+        """Resolve a bearer token to its ticket and bytes, checking any revision pin.
+
+        Tickets expire FIFO after 1024 entries. Snapshot access refreshes its
+        LRU position, while disk reads recheck the sealed digest.
+        """
         with self._lock:
             entry = self._tickets.get(audit_id)
             if entry is None:
@@ -149,6 +161,7 @@ class AuditStore:
         return hmac.digest(key, canonical(record), "sha256").hex()
 
     def authentic(self, record: Row) -> bool:
+        """Check the record's HMAC-SHA256 signature with this store's persistent key."""
         fields = dict(record)
         signature = fields.pop("signature", "")
         return isinstance(signature, str) and signature.isascii() and hmac.compare_digest(signature, self._mac(fields))
@@ -156,6 +169,11 @@ class AuditStore:
     def sign(
         self, audit_id: str, revision: int, *, auditor_id: str, model: str, verdict: str, findings: list[str]
     ) -> Row:
+        """Append a detached HMAC-SHA256 attestation to the bundle's JSONL log.
+
+        The store persists its local signing key in attestation.key and syncs
+        the record to disk before returning it.
+        """
         ticket, _ = self.resolve(audit_id, revision)
         if verdict not in {"APPROVED", "VETOED"} or not auditor_id.strip() or not model.strip():
             raise WitnessError("Expected auditor, model and verdict")

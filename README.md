@@ -96,11 +96,11 @@ token in the other.
 | Room | Purpose |
 |---|---|
 | **Units** | The neurons and heads strongest at the token (or at their peak over the reply), a whole layer at once, and the chosen unit's activity, writes, Push and Silence |
-| **Lens** | Each layer at the token through both lenses (what the S lens reads, what the R lens says, weighted by depth), steered or not, with the lens probes |
+| **Lens** | Each layer at the token through both lenses (what the S lens reads, what the R lens says, weighted by depth), steered or not, with lens probes and optional per-token LoRA collision shading |
 | **Probes** | The linear probes and vectors (the value at the token, the trace over the conversation), then the manifolds (where the token sits in the fitted geometry), then SAE features |
 | **Artifacts** | Where everything is prepared: the neuron-lens unit catalog, the lenses (fetched or fitted, both families at both sites), probes (built, installed, combined), templates, roles and SAEs |
-| **Memory** | Inspect prefix lineage, compare cached and cold logits, transplant KV and DeltaNet state, or attach and export working memory |
-| **Model** | The model's layers, neurons and heads, device and versions, what is prepared for it, health and API access |
+| **Memory** | Inspect prefix lineage, check logit parity against a cold replay, transplant KV and DeltaNet state, or attach and export the PyTorch register sidecar's working memory (zero-initialized readback leaves logits unchanged until trained) |
+| **Model** | The model's layers, neurons and heads, device and versions, what is prepared for it, health, API access, 7-point Model X-Ray, zero-DL offline Witness verification and live GPU bundle replay |
 
 Chat mode renders the model's chat template as turns, with collapsible
 thinking, any role label a compatible template supports, and a cast that
@@ -372,7 +372,7 @@ Common options:
 | Option | Default | Purpose |
 |---|---:|---|
 | `--backend` | `torch` | Choose `torch` or `mlx` |
-| `--kv-policy` | `default` | Use `gt-kv-4bit` for compressed MLX full-attention caches |
+| `--kv-policy` | `default` | `gt-kv-4bit` is an experimental storage policy for MLX full-attention caches |
 | `--remote` | none | Serve a local dashboard for a remote HTTPS origin |
 | `-d`, `--device` | `auto` | `cuda`, `mps`, `cpu`, or automatic selection |
 | `-q`, `--quantize` | none | `4bit` or `8bit` bitsandbytes quantization on CUDA |
@@ -441,11 +441,25 @@ and still need validation on each deployment target.
 The session chunks prefill to at most 512 positions per forward. Check
 **Model → Health** or `GET /drowse/v1/session/health` for memory, system swap
 change, KV storage and the startup RoPE check. Memory use also depends on
-context length and the checkpoint. The optional GT-KV policy (`--kv-policy gt-kv-4bit`)
-stores full-attention keys and values as packed nibbles with an fp16 scale
-per 32 channels. It decompresses for attention. The 3.56× reduction applies to
-stored KV payload versus fp16. Independent Gaussian reconstruction error
-is about 8–9% relative RMS. Rotating and recurrent caches use the default policy.
+context length and the checkpoint.
+
+`--kv-policy gt-kv-4bit` is an experimental storage policy for full attention.
+It stores 4 bits per K/V element plus one fp16 scale per 32 channels (3.56×
+smaller than fp16 before cache allocation overhead). Reconstruction error
+on independent Gaussian inputs is about 8–9% relative RMS. Rotating and
+recurrent caches use the default policy.
+
+On `mlx-community/Qwen3-4B-4bit` with MLX on Metal, GT-KV reduced the stored
+KV payload by 3.72–4.18× versus `bf16` at 1K and 4K, with 100% greedy token
+parity (65/65). Without fused quantized SDPA, GT-KV decompresses the full
+dense K/V tensors on every decode step, slowing generation.
+**Use the default `bf16` KV for interactive decode at 4K and above.**
+
+| Context | Default `bf16` (tok/s) | `gt-kv-4bit` (tok/s) | Decode slowdown and system swap |
+|---|---:|---:|---|
+| 1K | 48.27 | 11.20 | 4.3× slower |
+| 4K | 51.75 | 1.98 | 26.1× slower, +2.82 GiB swap vs. 0 MiB for `bf16` |
+| 8K | 31.88 | Aborted | GT-KV exceeded the 4 GiB swap abort threshold at decode step 32 |
 
 For remote inference, install `drowse.ai[remote]`, set
 `DROWSE_REMOTE_API_KEY` in the environment, then run
@@ -456,7 +470,11 @@ separately to require authentication from local clients.
 
 ### Domain readouts
 
-**Model → Health → Domain readout** projects a transported vector onto a
+**Model → Health → Domain readout** and `/drowse/v1/substrates/*` are
+experimental standalone projection helpers. Neither is integrated into
+`LensRoom` or `crates/drowse-core` yet.
+
+The readout projects a transported vector onto a
 vocabulary, labeled pathway centroids or spectral modes. Use whitened coordinates
 for pathway vectors and centroids. Spectral energy fractions use all supplied
 modes as the denominator before truncation. The read-only HTTP surface is
@@ -631,6 +649,12 @@ and `/drowse/v1/verify/counterbalanced`. The Python functions live in
 
 ### Witness bundles and model X-Ray
 
+On `drowse serve`, open **Model → Witness** to run the 7-point Model X-Ray
+in one click, then seal and download a `.drowse-witness.zip` bundle. The
+pure-JavaScript zero-DL verifier checks `.zip` and `.json` bundles offline
+without loading a model. **Re-run on my GPU** replays a freshly sealed
+bundle or an uploaded ZIP on the live model.
+
 Run a seven-check scan, save a standalone HTML card and seal the raw evidence.
 The second command checks the bundle without loading a model or importing
 PyTorch or Transformers. Replay needs the original model and steering artifacts.
@@ -759,14 +783,24 @@ generation. By default the API compares A with A+B. Pass `stack=False`
 The probability drop at position i uses the next observed token or, at the
 last position, the reference model's top prediction. Retention change is
 the change in the fraction of positions preserving that model's argmax.
-The same position list applies to each text. A `shift_centroid` preview
-fits one rank-one edit per site from the mean write across all flagged
-rows in all texts, then evaluates that edit on every text. Workbench colors a matching
-turn only when the scan reproduces its exact visible token IDs.
 
-For leakage, supply JSON matrices or maps keyed by site such as
-`L3.o_proj`. V is an orthonormal column basis of shape [input width, k].
-X contains unprojected held-out rows of shape [samples, input width].
+In **Lens**, choose **Scan reply collisions** to shade individual reply
+tokens. Hover over a shaded token for KL, JS and Δp. Workbench colors a
+matching turn only when the scan reproduces its exact visible token IDs.
+
+On PyTorch, Workbench previews all four repairs (`mask_positions`, `shift_centroid`,
+`site_filter` and `input_nullspace`). The same position list applies to
+each text. A `shift_centroid` preview fits one rank-one edit per site from
+the mean write across all flagged rows in all texts, then evaluates that
+edit on every text.
+
+In **Artifacts → Adapters → Nullspace leakage**, enter protected and
+held-out prompts, one per line. On PyTorch, Drowse captures base-model
+inputs at each site, fits the protected basis `V` by thin SVD on
+`protected_texts` and collects held-out rows `X` from `heldout_texts`.
+The CLI and API also accept explicit JSON matrices or maps keyed by site
+such as `L3.o_proj`. `V` is an orthonormal column basis of shape [input width, k].
+`X` contains unprojected held-out rows of shape [samples, input width].
 Functional leakage needs floating base weights. Cascade amplification uses
 the supplied probe texts or two short default probes. The native routes
 under `/drowse/v1/adapters` and the WebMCP artifacts group expose these
@@ -1033,6 +1067,11 @@ those adapters loaded, even if disabled. The report lists skipped node IDs
 in `skipped` and gives a reason for each in `skip_reasons`, including
 `adapter_mismatch` for missing or changed adapters. Authored captures have
 no adapter receipt and replay on base weights.
+
+In Workbench, open **Inspector → Reflexes** to configure live
+`anti_collapse` (`stop` or `pulse`) and `verify_pause` (`threshold` or
+`divergence`). In Chat, select **Confabulation divergence** to mark
+doubt spans with wavy underlines on the reply tokens.
 
 **Confabulation Divergence** compares the selected
 reply's recorded sampler probabilities with a sigmoid of the probe score.

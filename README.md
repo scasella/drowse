@@ -221,6 +221,100 @@ These end-to-end workflows cover the core features implemented in `scasella/drow
 
 **Practical outcome:** Flexible deployment across Apple Silicon Metal, PyTorch/CUDA, remote GPU proxies, or zero-server browser WebGPU.
 
+## Beginner user flows
+
+These follow the same 8 features using everyday language and exact clicks—no math, coding, or AI internals background required. A quick cheat sheet for the few words you'll see in the interface:
+
+- **Probe** = a live internal "meter" that watches one idea inside the AI (like whether it feels confident or unsure).
+- **Steering (α)** = a volume knob that nudges the AI toward or away from a mood/trait (like "warmer" or "more direct").
+- **LoRA** = a small plug-in add-on trained to teach an AI a new habit or style.
+- **KV cache** = the AI's short-term scratchpad memory of the chat so far.
+- **Null test** = a fairness check comparing your tweak against 99 random nudges to make sure it isn't a fluke.
+- **SHA-256** = a unique digital fingerprint that changes if even one letter of a file is altered.
+
+### 1. Adjust Your Chatbot's Tone Safely *(Phase 1 — Local & Web Browser)*
+
+**What you want to do:** *"I want to make my chatbot friendlier or funnier with a slider without turning its answers into gibberish—and make sure the slider actually does what it says."*
+
+1. **Add a mood dial:** Above the message box, click **+ Steer**, pick a built-in trait (for example, `warm.clinical` or `humorous.serious`), and open its chip settings.
+2. **Find the safe zone automatically:** Click **Scan safe α**. Drowse tries strengths from `0` to `1` on two short test prompts and colors the slider track so you can see where answers stay natural, start getting shaky, and break down. Slide your dial to stay in the safe zone.
+3. **Check it isn't a fluke:** Click that trait's meter in the right-hand **Inspector** panel to open its drawer. Under **Behavioral test**, type a short question and two contrast answers (e.g., a friendly word vs. a cold word), keep **Steering scale (α)** near `0.25`, and click **Test vs. 99 randoms**. If it beats random nudges (`Verified causal`), the knob is genuinely working.
+
+*(Works both on your local computer and in the free browser version at https://scasella.github.io/drowse.ai/app. For extra scientific checks across flipped word orders, use the optional command-line `drowse experiment counterbalanced` tool later.)*
+
+### 2. Run a 1-Minute "Health Check" on an AI Model *(Phase 2 — Local & Web Browser)*
+
+**What you want to do:** *"I just downloaded an AI model and want a quick checkup to make sure it isn't glitchy—plus a tamper-proof report I can send a friend so they can double-check it themselves."*
+
+1. **Start the checkup:** Open **Model → Witness** (on local `drowse serve`) or **Model → Runtime** (in the browser app) and click **Run 7-Point Model X-Ray**.
+2. **Read the 7 plain-English cards:** Each card checks one common bug—like weird glitch words, ignoring parts of the prompt, always picking the same favorite option, forgetting earlier details, overconfidence, fragile tone dials, or inconsistent memory shortcuts. Open **Measurements** only if you want raw numbers.
+3. **Save and share the receipt:** Click **Seal & Download (.zip)** (local) or **Download Witness Bundle JSON** (browser), and send the displayed **SHA-256** fingerprint in a separate message so your friend can spot if the file was swapped.
+4. **Verify anyone's report (no AI download needed):** Drag a received file into **Zero-DL Offline Witness Verifier** (local accepts `.zip` or `.json`; the browser app accepts `.json`). Local also lets you click **Verify Sealed** right after a run. You get an instant pass or tamper warning.
+5. **Re-run it yourself:** Click **Re-run on my GPU** to ask your own loaded model to repeat the exact same test and check if the answers match word for word.
+
+### 3. Try Out a Plug-In Add-On (LoRA) Without Breaking Normal Skills *(Phase 3 — Local Only)*
+
+**What you want to do:** *"Someone shared a small add-on that makes my AI better at math or a writing style. I want to plug it in without restarting, see if it messed up any normal replies, and preview a quick fix."*
+
+1. **Plug it in live:** Open **Artifacts → Adapters**, paste the file path to the LoRA folder (or MLX `.safetensors` file on Mac), and click **Load LoRA**. You can turn its strength up, down, or off anytime without reloading the main model.
+2. **See how much it changed the model:** Click **Audit weights** for a quick breakdown of which parts of the model the add-on touched most heavily.
+3. **Optional check for accidental side effects *(PyTorch)*:** Under **Nullspace leakage**, paste a few "don't break these" example prompts and a few test prompts, then click **Measure leakage** to see if the add-on spills into unrelated tasks.
+4. **Spot which exact words went wrong:** Under **Artifacts → Adapters → Token collision** (or **Workbench → Compare base vs. LoRA**), click **Use latest turn** (or type a prompt) and hit **Scan collisions**. Highlighted words show where the add-on changed the AI's mind. Try clicking **Preview mask**, **Remove mean shift** *(PyTorch)*, **Preview site filter**, or **Preview input nullspace** to preview fixes without retraining anything.
+5. **See it inside the reply:** Open **Lens** and click **Scan reply collisions** to shade each word in the reply by how strongly the add-on pushed it. Hover over a colored word for a quick summary.
+
+### 4. Double-Check Your Chatbot's Short-Term Memory *(Phase 4 — Local Only)*
+
+**What you want to do:** *"My chatbot mixed up a detail from earlier in our chat. I want to check that its memory shortcut isn't buggy—and actually swap one fact inside its memory to watch how its answer changes."*
+
+1. **Verify the memory shortcut is clean:** Open the **Memory** room. Type a short lead-in and ending sentence, then click **Cold replay parity**. If the difference is zero (or tiny), the fast shortcut memory gives the same answer as reading everything fresh.
+2. **Swap a fact between two prompts:** Under **K vs V & KV × recurrence**, put a **Donor** sentence (like `"The capital of France is"`) and a **Recipient** sentence (like `"The capital of Canada is"`).
+3. **Pick what to swap:** Leave the default **Keys and values** selected first, or try **Keys · pre-RoPE** and **Values** separately (all three work on PyTorch and Mac MLX). Hybrid PyTorch models also unlock **DeltaNet · recurrent**, **DeltaNet · convolution**, and **2 × 2 · KV × recurrence**.
+4. **Watch the answer flip:** Click **Run transplant** and compare the rows—whichever row flips the next word toward the donor (`Paris` instead of `Ottawa`) shows where that fact lived in short-term memory.
+
+*(Beginners can skip the **Register working memory** (`RegisterSidecar`, PyTorch) prototype for now—it's an experimental sandbox whose output starts turned off and won't change answers until trained weights exist.)*
+
+### 5. Turn a Smart AI Detector Into a Tiny, Fast Script *(Phase 5A — Local & Web Browser)*
+
+**What you want to do:** *"I want to see if one of my AI's internal 'warning meters' (like spotting messy code or repetitive error logs) can be simplified into a tiny script that runs instantly on any laptop—with no graphics card needed."*
+
+1. **Pick what to simplify:** Open **Artifacts → Compile**, select a fitted **Geometry probe** (meter), pick the closest **Domain** (`auto`, `code`, `trace`, or `prose`), and leave **Layer band** at `all`.
+2. **Paste real examples:** Paste a list of example texts—one per line, or a JSON list for multi-line snippets—then click **Compile**. *(Optional yes/no labels are available in the browser app UI and via local command-line/API tools.)*
+3. **Read the honest verdict:**
+   - **If it passes:** Download the ready-to-use **`scanner.py`** (Python) or **`scanner.mjs`** (JavaScript) file. It needs zero extra packages and runs in milliseconds on any CPU.
+   - **If it warns `tier1_saturated`:** That's Drowse being honest—the pattern is too subtle for a tiny text-only script, so you'd need the full AI running to catch it reliably.
+
+### 6. Add Safety Brakes & "Doubt Underlines" While Chatting *(Phase 5B — Local; Underlines Also in Browser)*
+
+**What you want to do:** *"While chatting with my local AI, I want it to catch endless repetition loops, automatically pause if it secretly seems unsure, and underline spots where it sounds confident while doubting itself."*
+
+1. **Turn on a confidence meter:** Make sure a probe like `confident.uncertain` is turned on in the Workbench **Probes** rack.
+2. **Flip on the safety brakes:** Open **Workbench → Inspector → Reflexes**:
+   - Toggle **Anti-collapse** on and pick **Stop on collapse** or **Temperature pulse** (nudges the AI to try fresher wording when stuck in a loop). Leave **Entropy floor** at `0.0` at first so normal confident answers don't trigger false stops.
+   - Toggle **Verify pause** on, pick your **Geometry probe**, and choose **Probe score < threshold** (pause when confidence drops) or **Divergence gap > threshold** (pause when wording sounds far more certain than its internal meter).
+3. **Chat like normal:** If a brake trips mid-answer, Drowse stops or nudges the reply and shows a `paused by reflex` notice so you can inspect that exact word and retry from there.
+4. **Spot overconfident moments visually:** On the probe card, click **Backfill thread** (if you added the meter after already chatting), then click **Confabulation Divergence**. Words where the AI sounded sure while its internal meter doubted get wavy underlines—hover to inspect. *(Treat these as helpful review clues alongside normal fact-checking, not proof of a lie.)*
+
+### 7. Move a Working Detector to a Different AI Model *(Phase 6 — Local & Web Browser)*
+
+**What you want to do:** *"I already spent time getting a useful mood or honesty detector working on Model A. Now I'm trying Model B—can I bring it over instead of starting from scratch?"*
+
+1. **Save it as a portable pack:** On Model A, export your fitted trait with anchor examples (from **Artifacts → Packs**, or `drowse pack export archive ... --with-anchors`). That bundles the sample questions needed to line up the two models.
+2. **Try it on Model B:** Load Model B, open **Artifacts → Packs → Transport to current model**, and pick the pack you exported. *(On local Drowse, check **Save transferred variant and install pack if missing** before running if you want to keep it for chatting/steering; the browser app only scores it and doesn't save a variant.)*
+3. **Trust the verdict:** Drowse compares the **Cross-Substrate Reality Score** against random shuffles and random directions, then labels it:
+   - `UNIVERSAL_CONCEPT` (transferred cleanly),
+   - `PARTIAL_TRANSFER` (weakly similar—use carefully), or
+   - `MODEL_SPECIFIC_QUIRK` (doesn't carry over—build a fresh one on Model B).
+4. **Advanced bonus (small circuits):** Under **Units → Export / Transfer circuit**, you can also test whether a small team of neurons/heads found in Model A behaves similarly in Model B compared to 49 random teams.
+
+### 8. Pick the Easiest Way to Run Drowse on Your Hardware *(Phase 7)*
+
+**What you want to do:** *"I just want to pick the simplest setup for the computer I'm sitting at right now."*
+
+1. **No setup at all (fastest way to try it):** Open **`https://scasella.github.io/drowse.ai/app`** in a modern WebGPU browser (like Chrome or Edge). A small model downloads into your browser and runs locally—no Python, terminal, or server needed. You get steering + fairness tests, the 7-point checkup + `.json` offline verifier + live replay, the script compiler, doubt underlines, and cross-model transfer scoring.
+2. **On an Apple Silicon Mac (larger models):** Run `drowse serve mlx-community/Qwen3-4B-4bit --backend mlx -p none` and open **Model → Health** to keep an eye on memory. *(Stick with the default `bf16` memory setting—the experimental `--kv-policy gt-kv-4bit` flag saves memory but makes longer chats much slower right now.)*
+3. **Using a faster cloud GPU from your laptop:** Run `drowse serve --remote https://your-server-address` (with `DROWSE_REMOTE_API_KEY` set in your terminal) to use the friendly local dashboard while the heavy computer does the work.
+4. *(Skip as a beginner)* **Model → Health → Domain readout** is an experimental developer helper for custom math projections and isn't needed for everyday use.
+
 ## Concepts, subspaces, and manifolds
 
 In Drowse, you extract concepts as **manifolds** or **subspaces**.

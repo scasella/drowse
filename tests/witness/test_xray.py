@@ -15,6 +15,7 @@ from drowse.witness.capture import capture_loom
 from drowse.witness.metrics import xray_metrics
 from drowse.witness.verifier import verify_witness_bundle
 from drowse.witness.xray import CHECKS, render_xray_html, run_model_xray, unembedding_glitches
+from tests.backends.test_gtkv_and_specs import mlx_decoder as mlx_decoder
 from tests.support.sessions import baseline_corpus, register_vectors
 
 
@@ -211,3 +212,29 @@ def test_unsteered_replay_and_interrupted_verification(tiny_session: Any, tmp_pa
         raise RuntimeError("interrupted")
     assert session.last_result is result and session.last_per_token_scores is scores
     assert session._engine.prefix_cache is cache and cache.entry is entry
+
+
+@pytest.mark.usefixtures("mlx_decoder")
+def test_mlx_xray_without_output_head(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+    from drowse import DrowseSession
+
+    with DrowseSession.from_pretrained(str(tmp_path), backend="mlx", probes=[]) as session:
+        register_vectors(session, "confidence")
+        session.add_probe("confidence")
+        with pytest.raises(WitnessError, match="output head"):
+            unembedding_glitches(session)
+        report = run_model_xray(session, max_tokens=2)
+        name = "unembedding_glitches"
+        assert report.checks[name] == {"status": "skipped_no_output_head"}
+        assert sum(r["status"] == "ok" for r in report.checks.values()) == 6
+        path = report.seal(tmp_path / "headless.zip")
+        assert verify_witness_bundle(path).summary == report.evidence.summary
+        subprocess.run([sys.executable, "-c", """
+import sys
+from drowse.witness.verifier import verify_witness_bundle
+assert verify_witness_bundle(sys.argv[1]).status == "PASS"
+assert not {"torch", "transformers", "mlx"} & sys.modules.keys()
+""", str(path)], check=True)
+        assert replay_witness_bundle(session, path).exact_match_rate == 1

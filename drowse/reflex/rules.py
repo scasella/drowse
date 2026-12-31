@@ -7,6 +7,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+import torch
+
 from .divergence import gap
 from .errors import ReflexError
 
@@ -26,7 +28,7 @@ class ReflexSpec:
     k: int = 2
     window: int = 32
     repetition_threshold: float = 0.5
-    entropy_floor: float = 0.1
+    entropy_floor: float = 0.0
     patience: int = 3
     action: Literal["stop", "pulse"] = "stop"
     pulse_temperature: float = 1.5
@@ -124,6 +126,31 @@ class ReflexRun:
         return None
 
 
+@torch.inference_mode()
+def _branch_tokens(session: DrowseSession, node_id: str, event: dict[str, Any]) -> list[int]:
+    node = session.tree.get(node_id)
+    position, k = event["position"], event["k"]
+    # Thinking and buffered bytes can put the raw step in a different row,
+    # or leave no emitted row at all. EOS ends a fork before it stamps a token.
+    excluded = session.chat_traits.eos_ids | {event["token_id"]}
+    rows = (r for channel in (node.tokens, node.thinking_tokens) for r in reversed(channel or []))
+    row = next((r for r in rows if r.get("raw_index") == position), {})
+    ranked = sorted(row.get("top_alts") or [], key=lambda a: a["logprob"], reverse=True)
+    chosen = dict.fromkeys(a["id"] for a in ranked if a["id"] not in excluded)
+    if len(chosen) >= k:
+        return list(chosen)[:k]
+
+    replay = session.token_replayer
+    _, logits = replay.forward(
+        node_id, position, label="branch_on_doubt", run=lambda f: replay.next_logits(f, session.model)
+    )
+    top = logits.topk(min(logits.numel(), k + len(excluded))).indices.tolist()
+    chosen.update(dict.fromkeys(token for token in top if token not in excluded))
+    if len(chosen) < k:
+        raise ReflexError("Vocabulary too small for the requested number of distinct alternatives")
+    return list(chosen)[:k]
+
+
 def generate_with_reflex(
     session: DrowseSession,
     prompt: Any,
@@ -152,10 +179,9 @@ def generate_with_reflex(
         scores = []
         recipe = session.tree.get(node_id).recipe
         base = recipe.sampling.seed if recipe and recipe.sampling and recipe.sampling.seed is not None else 0
-        for i in range(event["k"]):
-            result = session.fork_from_token(
-                node_id, event["position"], event["token_id"], seed=(base + 1 + i) % (2**31)
-            )
+        alternatives = _branch_tokens(session, node_id, event)
+        for i, token in enumerate(alternatives):
+            result = session.fork_from_token(node_id, event["position"], token, seed=(base + 1 + i) % (2**31))
             branches.append(result)
             ids.append(session.tree.active_node_id)
             if result.finish_reason == "cancelled":
@@ -165,5 +191,6 @@ def generate_with_reflex(
                 raise ReflexError("Branch returned no probe reading")
             scores.append(reading.coords[0])
         return RunSet(
-            [initial.first, *branches], node_ids=[node_id, *ids], kind="reflex", metrics={"branch_scores": scores}
+            [initial.first, *branches], node_ids=[node_id, *ids], kind="reflex",
+            metrics={"branch_scores": scores, "branch_token_ids": alternatives[:len(branches)]},
         )

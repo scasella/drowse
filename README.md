@@ -198,8 +198,10 @@ fit. Unit atoms carry their own layer and take no clause.
 
 Manifold coefficients use two coordinates: `along` and `onto`. `along` controls
 movement within the manifold toward the target; `onto` reduces the off-surface
-component inside the manifold's fitted tube. For a flat subspace, aim for a
-coefficient near `0.5` and raise it toward `1.0` for stronger expression.
+component inside the manifold's fitted tube. Run a stability envelope scan
+from zero on representative prompts before choosing a scale. Some 4-bit
+checkpoints can reach caution by `0.5` and collapse by `1.0`. Recalibrate
+when the model, quantization, direction or layer selection changes.
 
 ## How Drowse works
 
@@ -415,17 +417,31 @@ drowse serve mlx-community/Qwen3-4B-4bit --backend mlx -p none
 Use a local directory or a Hub checkpoint already converted for mlx-lm.
 The same selection is available through
 `DrowseSession.from_pretrained(model_id, backend="mlx", probes=[])`.
-The decoder uses MLX, with the session's existing CPU sampler, rendering,
-capture and steering controls. It accepts residual programs and projection
-LoRA overlays. Unit writes and Torch-specific weight inspection require the
-Torch backend. MLX-native mixed-bit GT checkpoints use their stored quantization
-plan. Architecture support depends on the installed mlx-lm build, including
-native `y2k_swa` dispatch for Relic.
+MLX runs the decoder with Drowse's CPU sampler and prompt renderer.
+Generation supports `logit_bias`, residual steering, geometry probes and
+pooled capture. You can mount LoRA adapters, audit their factors with
+QR/SVD and preview `mask_positions`, `site_filter` and `input_nullspace`
+repairs. Live attention transplants support `pre_rope_K`, `V` and `full_KV`.
+Witness replay works on the original backend. With a probe, fitted direction
+and separator available, MLX can run six of seven X-Ray checks.
+`unembedding_glitches` records `skipped_no_output_head`.
+
+Use PyTorch for corpus auto-generation, the register sidecar, logit lens
+readouts, direct output-weight inspection, `shift_centroid` repair, functional
+leakage, DeltaNet and factorial transplants, and unit writes. Unsupported
+model operations return HTTP 422. To fit on MLX, supply explicit corpora
+with `session.extract_from_corpora`.
+
+MLX-native mixed-bit GT checkpoints use their stored quantization plan.
+Architecture support depends on the installed mlx-lm build, including
+native `y2k_swa` dispatch for Relic. The `modal_proxy`, `gtvq4d_spec`,
+`looped` and `domain_lens` modules are experimental. They have unit tests
+and still need validation on each deployment target.
 
 The session chunks prefill to at most 512 positions per forward. Check
 **Model → Health** or `GET /drowse/v1/session/health` for memory, system swap
 change, KV storage and the startup RoPE check. Memory use also depends on
-context length and the checkpoint. The optional `--kv-policy gt-kv-4bit`
+context length and the checkpoint. The optional GT-KV policy (`--kv-policy gt-kv-4bit`)
 stores full-attention keys and values as packed nibbles with an fp16 scale
 per 32 channels. It decompresses for attention. The 3.56× reduction applies to
 stored KV payload versus fp16. Independent Gaussian reconstruction error
@@ -563,8 +579,13 @@ drowse experiment counterbalanced MODEL items.json --protocol crossed_s4 -S "0.2
 with thinking off. At each response token it compares both raw next-token
 distributions on exactly the same prefix. KL and entropy are in nats.
 Repetition counts the union of tokens in repeated trigrams. The defaults flag
-collapse at KL ≥ 2, repetition ≥ 50%, entropy ≤ 0.5 or a nonfinite measurement.
-Caution starts at KL ≥ 1, repetition ≥ 25% or entropy ≤ 1. Bounds summarize
+collapse at KL ≥ 2, repetition ≥ 50%, entropy at or below the effective
+floor, or a nonfinite measurement. With `entropy_floor=0.5` and
+`entropy_floor_ratio=0.4`, the floor is
+`min(entropy_floor, baseline_entropy * 0.4)` against the unsteered baseline.
+Set the ratio to `None` (JSON `null`) for the absolute floor alone.
+Caution starts at KL ≥ 1, repetition ≥ 25% or entropy at or below twice
+the floor. A zero floor disables both entropy cutoffs. Bounds summarize
 the contiguous positive sweep from zero. Inspect the individual points for
 negative α. A safe result describes only the tested prompts and token budget.
 Python callers can pass `behavior_manifold=(surface, domain, node_coords)`
@@ -627,7 +648,9 @@ steering stability and decode parity. It checks cosine similarity for up to
 can still hide duplicates. The confidence
 check uses four yes/no questions and reports the selected geometry probe.
 Its sigmoid margin is a diagnostic heuristic. Use `-p epistemic` to attach
-epistemic probes. Missing probes and directions have explicit skip statuses.
+epistemic probes. Missing probes, directions, separators and dense output
+heads have explicit skip statuses. Calling `unembedding_glitches(session)`
+directly requires a nonempty two-dimensional PyTorch output head.
 
 In Python, `drowse.witness.capture` exposes `capture_envelope`,
 `capture_null_arena` and `capture_counterbalanced`. They return the original
@@ -964,8 +987,11 @@ node --input-type=module -e 'import score from "./guard/scanner.mjs"; console.lo
 
 `compile_probe_out(session, selector, texts, labels=labels)` in
 `drowse.compile_out` pools the last content token of each document. It reads
-axis zero over fitted layers in the middle half of the model, using the
-closest fitted layer if necessary. Call `emit(report, directory)` to save
+axis zero over all fitted layers by default (`layer_band="all"`). Choose
+`"middle"` for the middle half or `"late"` for the last third. An empty
+band falls back to the fitted layer nearest the midpoint or the last
+fitted layer, respectively. Explicit `layers=[...]` overrides the band
+and must list distinct fitted layers. Call `emit(report, directory)` to save
 both scanners and `guard.json`. The JSON digest covers the report without
 `sha256`, encoded by Python's `json.dumps` with sorted keys and compact
 separators. The bias counts toward the weight budget.
@@ -984,8 +1010,10 @@ the holdout median for evaluation only. With both external labels present
 on the holdout, Tier 1 must also retain the requested fraction of the
 teacher's AUROC above chance, `(scanner_auc - 0.5) / (teacher_auc - 0.5)`.
 A teacher at or below chance makes this ratio undefined. Any undefined
-required metric marks Tier 1 as saturated. Check the reported metrics
-before using either rule on another corpus.
+required metric marks Tier 1 as saturated. These scores apply only to the
+holdout. On out-of-distribution transcripts, Tier 1 can saturate or lose
+to a simple count of `errors`. Compare both on real target transcripts.
+Tier 2 still requires an encoder to produce the whitened coordinates.
 
 ```python
 from drowse.reflex import ReflexSpec, backfill_probe_on_path, generate_with_reflex
@@ -1008,18 +1036,28 @@ no adapter receipt and replay on base weights.
 
 **Confabulation Divergence** compares the selected
 reply's recorded sampler probabilities with a sigmoid of the probe score.
-Use an axis where higher scores indicate more confidence. A flagged span
-is a reason to inspect the reply, not evidence of a factual error. Missing
-probabilities leave gaps. Span indices refer to visible rows, end exclusive.
+Use an axis where higher scores indicate more confidence. Calibrate
+`mu`, `sigma` and the `verify_pause` threshold on labeled examples from
+the target model and task. Raw token entropy can match or outperform
+uncalibrated divergence at detecting confident hallucinations. Review
+flagged spans for factual errors and measure false pauses on correct
+answers. Missing probabilities leave gaps. Span indices refer to visible
+rows, end exclusive.
 
 `session.generate` and `session.generate_stream` accept the same
 `reflexes` argument. `anti_collapse` counts duplicate trigrams in a sliding
-window and checks sampler entropy in nats. Greedy sampling has zero entropy.
-Set `entropy_floor=0` to use repetition alone, or `action="pulse"` to change
-the temperature for one step. A doubt rule uses the probe threshold unless
+window. By default it uses repetition alone (`entropy_floor=0`). Setting
+`entropy_floor > 0` also triggers on sustained low sampler entropy in nats.
+Calibrate the floor and patience on ordinary prose first. Confident answers
+can have low entropy, and greedy sampling has zero entropy.
+Use `action="pulse"` to change the temperature for one step.
+
+A doubt rule uses the probe threshold unless
 `divergence_threshold` selects the probability gap. `branch_on_doubt` stops
 at the triggering token. The helper above returns the prefix first, then
-its scored Loom siblings. `verify_pause` also settles the prefix and emits a
+scored Loom siblings with distinct replacements at that position.
+`runs.metrics["branch_token_ids"]` lists the replacements in branch order.
+`verify_pause` also settles the prefix and emits a
 `reflex_pause` WebSocket frame. After review, resume a stateful chat as a
 sibling with `session.fork_from_token(node_id, event["position"], event["token_id"])`.
 Positions are zero-based raw decode indices. WebSocket and WebMCP accept
@@ -1133,12 +1171,16 @@ In the HTTP dashboard use **Artifacts → Packs → Transport to current model**
 
 The reality score is mean Pearson correlation across probe coordinates on a
 seeded holdout of one quarter of the prompts (at least four). Spearman and
-neutral-relative sign agreement accompany it. Each null shuffles held-out
+neutral-relative sign agreement accompany it. Each permutation shuffles held-out
 prompt identities across all layers together, keeping the alignment fixed.
-`UNIVERSAL_CONCEPT` requires a score of at least 0.5 and p ≤ 0.01.
-`PARTIAL_TRANSFER` means positive correlation with p ≤ 0.05 below that gate.
-The remaining results are labeled `MODEL_SPECIFIC_QUIRK`. These labels
-describe evidence on the selected prompts. They cannot establish universality.
+`UNIVERSAL_CONCEPT` requires a score of at least 0.5 and prompt-permutation
+p ≤ 0.01. Below that gate, `PARTIAL_TRANSFER` requires a positive score
+and prompt-permutation p ≤ 0.05. Both verdicts also require
+`direction_p_value <= 0.05` and `excess_reality_score > 0` against random
+source directions when available. Legacy v2 packs without direction nulls
+skip this check and use only the prompt-permutation null. Other results
+are labeled `MODEL_SPECIFIC_QUIRK`. Correlation on held-out anchors does
+not guarantee equivalent downstream task behavior.
 
 In **Units → Export / Transfer circuit**, export a signature from the source
 model using Q heads or gated OV neurons and several distinct yes/no probes.

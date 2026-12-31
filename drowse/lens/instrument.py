@@ -81,7 +81,7 @@ from drowse.lens.lifecycle import LensFitRequest, LensFitter, LiveConfig
 from drowse.lens.read import LensRead, PendingReads, ReadOf, VectorRead, plan_reads
 from drowse.lens.runtime import CaptureHidden, LensRuntime, select_rows
 from drowse.readout.protocol import LatestSlices
-from drowse.errors import RequestError
+from drowse.errors import RequestError, UnsupportedBlockError
 
 _log = logging.getLogger(__name__)
 
@@ -1659,7 +1659,16 @@ class LensInstrument:
         hidden = getattr(text, "hidden_size", None)
         if isinstance(hidden, int) and not isinstance(hidden, bool):
             return hidden
-        return int(base.get_input_embeddings().weight.shape[1])
+        return self._embedding_shape(base, "Residual width requires hidden_size or PyTorch input embeddings")[1]
+
+    @staticmethod
+    def _embedding_shape(model: Any, reason: str) -> tuple[int, int]:
+        get_embed = getattr(model, "get_input_embeddings", None)
+        weight = getattr(get_embed(), "weight", None) if callable(get_embed) else None
+        shape = getattr(weight, "shape", ())
+        if len(shape) != 2:
+            raise UnsupportedBlockError(reason)
+        return int(shape[0]), int(shape[1])
 
     def read_prompt(
         self,
@@ -1825,7 +1834,7 @@ class LensInstrument:
         bounds-checked against the unembedding or the input embedding."""
         runtime = self.runtime
         if family == "S":
-            rows = int(self.runtime.model.get_input_embeddings().weight.shape[0])
+            rows = self._embedding_shape(runtime.model, "S-family token resolution requires PyTorch input embeddings")[0]
         else:
             rows = int(runtime.readout_modules()[0].shape[0])
         return resolve_token_atom(runtime.tokenizer, word, vocab_size=rows)

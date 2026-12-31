@@ -268,6 +268,8 @@ def test_envelope_optional_observations(tiny_session: Any, tmp_path: Path, monke
         ("split_brain_probe", {"status": "ok"}),
         ("favorite_collapse", {"status": "ok"}),
         ("unembedding_glitches", {"status": "ok"}),
+        ("unembedding_glitches", {"status": "skipped_no_output_head", "anomaly_count": 0}),
+        ("numeric_canaries", {"status": "skipped_no_output_head"}),
         ("invented", {"status": "ok", "accuracy": 1}),
         ("steering_cliff", {"status": "skipped_no_manifold", "safe_max_alpha": 1}),
         ("epistemic_divergence", {"status": "skipped_no_manifold"}),

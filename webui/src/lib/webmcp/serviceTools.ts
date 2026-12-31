@@ -342,6 +342,8 @@ export function createServiceTools(): AppTool[] {
       available: ctx => ctx.runtime?.compiler ? null : "This runtime cannot distill probes.",
       description: "Fit a scanner and compact coordinate rule from a geometry teacher. Returns held-out metrics, saturation and source.",
       inputSchema: objectSchema({ selector: name, domain: choices("auto", "code", "trace", "prose"),
+        layer_band: choices("all", "middle", "late"),
+        layers: { type: "array", items: integer(), minItems: 1, maxItems: 256 },
         texts: { type: "array", items: text("Document", 65536), minItems: 4, maxItems: 2048 },
         labels: { type: "array", items: integer(0, 1), minItems: 4, maxItems: 2048 }, seed: integer(), holdout_frac: number,
         max_weights: integer(1, 256), fidelity_threshold: number }, ["selector", "texts"]),

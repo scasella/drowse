@@ -40,6 +40,8 @@ try {
   const multi = inspect(variant);
   assert.match(multi, /data-tip="lab\/mood:role-guide%calm"/);
   assert.match(multi, /Target node/);
+  assert.match(multi, /Steering scale/);
+  assert.match(multi, /type="number"[^>]*value="0.25"/);
   const positioned = inspect(variant + "%excited");
   assert.match(positioned, /data-tip="lab\/mood:role-guide%excited"/);
   assert.doesNotMatch(positioned, /Target node/);

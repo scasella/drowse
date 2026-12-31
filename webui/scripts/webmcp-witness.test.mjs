@@ -58,6 +58,10 @@ try {
   await execute("witness_seal", input);
   assert.deepEqual(calls, [{ expected_revision: 7 }]);
   assert.equal((await execute("run_envelope", { selector: "x", prompts: ["p"] })).data.capture, true);
+  for (const ratio of [0.4, null]) {
+    const thresholds = { entropy_floor_ratio: ratio };
+    assert.deepEqual((await execute("run_envelope", { selector: "x", prompts: ["p"], thresholds })).data.thresholds, thresholds);
+  }
   assert.equal((await execute("run_null_test", { selector: "x", template: "p" })).data.capture, true);
   assert.equal((await execute("run_xray", { seed: 3 })).data.seed, 3);
   const opened = await execute("witness_open_audit", { workspace_revision: 7 });

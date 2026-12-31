@@ -124,12 +124,12 @@ class _ReplayStop(BaseException):
     """The last block ran: the replay needs nothing after it."""
 
 
-def _forward(model: nn.Module, ids: torch.Tensor) -> None:
+def _forward(model: nn.Module, ids: torch.Tensor) -> Any:
     keep = logits_keep_kwarg(model)
     kwargs = {keep: 1} if keep is not None else {}
     try:
         with torch.inference_mode():
-            model(input_ids=ids, use_cache=False, **kwargs)
+            return model(input_ids=ids, use_cache=False, **kwargs)
     except _ReplayStop:
         pass
 
@@ -263,8 +263,9 @@ def drive_segments(
     segments: Sequence[ReplaySegment],
     steering: "SteeringManager | None",
     window: ReplayWindow,
-) -> None:
+) -> Any:
     """Run ``ids`` through ``segments``, keeping ``window`` on the running one.
+    Return the last model output unless a capture tap stopped the forward.
 
     The one rest-state segment (every trigger fires everywhere) is one
     cacheless forward, the steering untouched.  Otherwise each segment, a
@@ -277,8 +278,7 @@ def drive_segments(
     if len(segments) == 1 and not segments[0].prefill:
         segment = segments[0]
         window.start, window.stop, window.final = segment.start, segment.stop, True
-        _forward(model, ids[:, segment.start:segment.stop])
-        return
+        return _forward(model, ids[:, segment.start:segment.stop])
     if steering is None:
         raise ValueError("a segmented replay needs the steering manager")
     keep = logits_keep_kwarg(model)
@@ -314,10 +314,12 @@ def drive_segments(
                     raise RuntimeError(
                         "the model returned no KV cache; a segmented replay runs on one"
                     )
-                del out
                 # The decode loop scores the gates after each forward for the
                 # next one; ``gen_step`` is the step identity it threads.
                 scores = segment.gate(segment.gen_step) if segment.gate is not None else {}
+                if window.final:
+                    return out
+                del out
     finally:
         steering.reset()
 
@@ -439,6 +441,13 @@ class TokenReplayer:
             can_think=bool(self._traits.supports_thinking),
             ends_prompt=forward.ends_prompt, gate=forward.gate,
         )
+
+    def next_logits(self, forward: ReplayForward, model: nn.Module) -> torch.Tensor:
+        """Replay the prefix once, splitting only where steering changes."""
+        out = drive_segments(
+            getattr(model, "_orig_mod", model), forward.ids, self.segments(forward), self._steering, ReplayWindow()
+        )
+        return out.logits[0, -1]
 
     def capture_rows(
         self, forward: ReplayForward, model: nn.Module, layers: nn.ModuleList,

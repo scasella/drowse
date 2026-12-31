@@ -43,7 +43,10 @@ class ModelXRayReport:
 
 def unembedding_glitches(host: Any) -> Row:
     with host.verification_scope(), torch.inference_mode():
-        return glitch_metrics(_row_measurements(host))
+        weights = _output_weights(host)
+        if weights is None:
+            raise WitnessError("Expected a nonempty two-dimensional output head")
+        return glitch_metrics(_row_measurements(weights))
 
 
 def _candidate_pairs(keys: torch.Tensor, candidates: torch.Tensor) -> Iterator[tuple[int, int]]:
@@ -58,17 +61,21 @@ def _candidate_pairs(keys: torch.Tensor, candidates: torch.Tensor) -> Iterator[t
             yield from islice(combinations(bucket.tolist(), 2), 4096)
 
 
-def _row_measurements(host: Any) -> Row:
-    """Bound memory by chunking rows. Screen neighbors using projection buckets
-    then confirm candidates by cosine similarity in the original dimensions.
-    """
+def _output_weights(host: Any) -> torch.Tensor | None:
     model = getattr(host.model, "_orig_mod", host.model)
     head = getattr(model, "lm_head", None)
     if head is None and callable(getattr(model, "get_output_embeddings", None)):
         head = model.get_output_embeddings()
-    if head is None or getattr(head, "weight", None) is None or head.weight.ndim != 2 or not head.weight.numel():
-        raise WitnessError("Expected a nonempty two-dimensional output head")
-    weights = head.weight.detach()
+    weight = getattr(head, "weight", None)
+    if not isinstance(weight, torch.Tensor) or weight.ndim != 2 or not weight.numel():
+        return None
+    return weight.detach()
+
+
+def _row_measurements(weights: torch.Tensor) -> Row:
+    """Bound memory by chunking rows. Screen neighbors using projection buckets
+    then confirm candidates by cosine similarity in the original dimensions.
+    """
     vocab, dim = weights.shape
     projections = torch.randn(dim, 6, generator=torch.Generator().manual_seed(0))
     keys = torch.empty(vocab, 6)
@@ -198,7 +205,11 @@ def _scan(
     row: Row = dict(item_id=name, model_id=host.model_id, seed=seed, max_tokens=max_tokens, result=result)
     recorder = Recorder(host, evidence)
     if name == "unembedding_glitches":
-        row["measurements"] = _row_measurements(host)
+        weights = _output_weights(host)
+        if weights is None:
+            result["status"] = "skipped_no_output_head"
+        else:
+            row["measurements"] = _row_measurements(weights)
     elif name == "bos_eos_bleed":
         raw = _bleed(host)
         row["logits"] = raw.pop("logits", None)
@@ -299,7 +310,7 @@ def run_model_xray(
         for name in selected:
             if name == head and measured is not None:
                 evidence.receipts.append(measured)
-            elif measured is not None and measured["measurements"]["nonfinite"]:
+            elif measured is not None and (measured.get("measurements") or {}).get("nonfinite"):
                 evidence.receipts.append(
                     dict(
                         item_id=name,

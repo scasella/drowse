@@ -80,7 +80,10 @@ export function createWitnessTools(revision?: () => string): AppTool[] {
         ["audit_id", "auditor_id", "model", "verdict", "findings"])),
     action("drowse_run_envelope", "Run stability envelope", "Scan token-weighted stability by coefficient and retain receipts for sealing.", "verify.envelope",
       objectSchema({ selector: text, prompts, alphas: { anyOf: [text, array(number, 1)] }, max_tokens: positive,
-        thresholds: objectSchema({ kl_ceiling: number, repetition_ceiling: number, entropy_floor: number }) }, ["selector", "prompts"]), experiment("envelope")),
+        thresholds: objectSchema({
+          kl_ceiling: number, repetition_ceiling: number, entropy_floor: number,
+          entropy_floor_ratio: { type: ["number", "null"], description: "Fraction of baseline entropy, strictly between 0 and 0.5. Defaults to 0.4. Use null for the absolute floor only." },
+        }) }, ["selector", "prompts"]), experiment("envelope")),
     action("drowse_run_null_test", "Run matched null test", "Compare target lift with matched random directions and retain raw panels for sealing.", "verify.nullTest",
       { anyOf: [
         objectSchema({ ...nullOptions, template: text, value: text }, ["selector", "template"]),

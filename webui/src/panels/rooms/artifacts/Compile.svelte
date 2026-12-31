@@ -8,6 +8,8 @@
   const service = runtimeClient.compiler;
   const options = (["auto", "code", "trace", "prose"] as const).map(value => ({ value, label: value }));
   let domain = $state<(typeof options)[number]["value"]>("auto");
+  const bands = (["all", "middle", "late"] as const).map(value => ({ value, label: value }));
+  let layerBand = $state<(typeof bands)[number]["value"]>("all");
   let selector = $state("");
   let corpus = $state("");
   let report = $state<CompileResponse>();
@@ -25,7 +27,7 @@
       const texts = corpus.trimStart().startsWith("[") ? JSON.parse(corpus) : corpus.split(/\r?\n/).filter(x => x.trim());
       if (!Array.isArray(texts) || texts.length < 4 || texts.some(t => typeof t !== "string" || !t.trim()))
         throw new Error("Enter at least four nonempty documents.");
-      report = await service.distill({ selector: selector.trim(), texts, domain });
+      report = await service.distill({ selector: selector.trim(), texts, domain, layer_band: layerBand });
     } catch (err) { error = userFacingError(err); }
     finally { busy = false; }
   }
@@ -50,7 +52,7 @@
   <div class="compiler">
     <section class="dw-sec">
       <div class="dw-sec-head"><span class="head">Compile a probe</span></div>
-      <p class="meta">Train a text scanner and a compact rule on the probe’s whitened coordinates. A separate holdout measures how well each reproduces the teacher.</p>
+      <p class="meta">Train a text scanner and a compact rule on the probe’s whitened coordinates. Scores measure agreement on this holdout only. Test again on out-of-distribution data before deployment.</p>
       <form onsubmit={event => { event.preventDefault(); void compile(); }}>
         <div class="inputs">
           <label>Geometry probe
@@ -62,6 +64,7 @@
             {/each}
           </datalist>
           <div>Domain<Select bind:value={domain} {options} ariaLabel="Domain" disabled={busy} /></div>
+          <div>Layer band<Select bind:value={layerBand} options={bands} ariaLabel="Layer band" disabled={busy} /></div>
         </div>
         <label>Corpus
           <textarea rows="8" required disabled={busy} bind:value={corpus} placeholder="One document per line, or a JSON array of strings for multiline examples. Supply at least four."></textarea>
@@ -115,8 +118,9 @@
 
 <style>
   .compiler, form, label, .inputs > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
-  .compiler { max-width: 840px; min-width: 0; gap: var(--s5); font: var(--type-small); }
-  .inputs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 25%); gap: var(--s3); }
+  .compiler { container-type: inline-size; max-width: 840px; min-width: 0; gap: var(--s5); font: var(--type-small); }
+  .inputs { display: grid; grid-template-columns: minmax(0, 1fr) repeat(2, minmax(110px, 22%)); gap: var(--s3); }
+  @container (max-width: 520px) { .inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); } .inputs label { grid-column: 1 / -1; } }
   label, .inputs > div { gap: var(--s1); }
   input, textarea { border: 0; min-width: 0; padding: var(--s3); background: var(--field); color: var(--ink); border-radius: var(--r-row); font: inherit; }
   textarea { resize: vertical; }

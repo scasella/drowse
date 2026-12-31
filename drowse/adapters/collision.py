@@ -238,7 +238,12 @@ def _compare(
                 raise AdapterError("No selected position receives the adapter")
             # Keep the running sum on the projection's device throughout capture.
             for key, pair in new.selected().items():
-                device = getattr(new.targets[key], "weight").device
+                weight = getattr(new.targets[key], "weight", None)
+                if not isinstance(weight, torch.Tensor):
+                    raise AdapterIncompatibleError(
+                        "shift_centroid repair requires direct PyTorch projection weights (unsupported on MLX)"
+                    )
+                device = weight.device
                 dtype = torch.float64 if device.type == "cpu" else torch.float32
                 sums[key] = torch.zeros(pair.a.shape[1], dtype=dtype, device=device)
 
@@ -353,8 +358,9 @@ def measure_nullspace_leakage(
             v = _matrix(protected_basis_V, key, a.shape[1], basis=True)
             x = _matrix(heldout_activations_X, key, a.shape[1], basis=False)
             target = mount.targets[key]
-            if not torch.is_floating_point(getattr(target, "weight")):
-                raise AdapterIncompatibleError("Functional leakage requires a floating base projection")
+            weight = getattr(target, "weight", None)
+            if not isinstance(weight, torch.Tensor) or not torch.is_floating_point(weight):
+                raise AdapterIncompatibleError("Functional leakage requires a floating PyTorch base projection")
             w = proj_weight(target).detach().cpu().double()
             xa = x @ a.T
             rows.append(

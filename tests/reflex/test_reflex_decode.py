@@ -1,4 +1,5 @@
 from typing import Any
+import pytest
 import torch
 from drowse.generation.decode import GenerationConfig, GenerationState, generate_steered
 from drowse.generation.sampling import SamplingConfig
@@ -27,7 +28,7 @@ def test_repetition_and_pulse(monkeypatch: Any):
         GenerationConfig(max_new_tokens=32, temperature=0),
         state,
         reflexes=[
-            ReflexSpec("anti_collapse", patience=2, action="pulse"),
+            ReflexSpec("anti_collapse", entropy_floor=0.1, patience=2, action="pulse"),
             ReflexSpec("anti_collapse", entropy_floor=0, patience=2),
         ],
     )
@@ -36,21 +37,56 @@ def test_repetition_and_pulse(monkeypatch: Any):
     assert [e["position"] for e in state.reflex_events] == [1, 3, 5]
 
 
-def test_branch(tiny_session: Any):
+def test_default_repetition_only():
+    from drowse.reflex.rules import ReflexRun
+
+    rule = ReflexSpec("anti_collapse")
+    run = ReflexRun([rule])
+    for n in range(1, 50):
+        assert run.observe(list(range(n)), 0.05, 1, {}) is None
+    # Three distinct trigrams among seven first crosses 50% at token nine.
+    loop = [1, 2, 3] * 6
+    for n in range(1, 8 + rule.patience):
+        assert run.observe(loop[:n], 1, 1, {}) is None
+    assert run.observe(loop[:8 + rule.patience], 1, 1, {}) == 0
+    assert run.events[0]["repetition_rate"] > 0.5
+    explicit = ReflexRun([ReflexSpec("anti_collapse", entropy_floor=0.1)])
+    for n in range(1, rule.patience + 1):
+        explicit.observe(list(range(n)), 0.05, 1, {})
+    assert explicit.events[0]["repetition_rate"] == 0
+
+
+@pytest.mark.parametrize(("temperature", "return_top_k", "replays"), [(0, 0, 1), (1, 1, 1), (1, 8, 0)])
+def test_branch(tiny_session: Any, monkeypatch: Any, temperature: int, return_top_k: int, replays: int):
+    from unittest.mock import Mock
+
+    # Bias printable alternatives so a buffered byte cannot suppress the row.
+    bias = {tiny_session.tokenizer.encode(c, add_special_tokens=False)[0]: 20.0 for c in "abcdefgh"}
+    replay = tiny_session.token_replayer
+    next_logits = Mock(wraps=replay.next_logits)
+    monkeypatch.setattr(replay, "next_logits", next_logits)
     register_vectors(tiny_session, "truth")
     tiny_session.add_probe("truth")
     runs = generate_with_reflex(
         tiny_session,
         "Hello",
-        sampling=SamplingConfig(max_tokens=6, seed=42),
+        sampling=SamplingConfig(
+            max_tokens=6, seed=42, temperature=temperature, return_top_k=return_top_k, logit_bias=bias,
+        ),
         reflexes=[ReflexSpec("branch_on_doubt", probe="truth", threshold=1e6, k=2)],
     )
     assert len(runs) == 3 and len(set(runs.node_ids)) == 3
     assert runs.first.reflex_events[0]["position"] == 0
     assert len(runs.metrics["branch_scores"]) == 2
-    for branch in runs[1:]:
-        assert branch.tokens[:1] == runs.first.tokens
-        assert len(branch.tokens) > 1
+    assert next_logits.call_count == replays
+    tokens = [branch.tokens[0] for branch in runs[1:]]
+    assert len(set(tokens)) == 2 and runs.first.tokens[0] not in tokens
+    assert runs.metrics["branch_token_ids"] == tokens
+    if return_top_k:
+        row = tiny_session.tree.get(runs.node_ids[0]).tokens[0]
+        ranked = [a["id"] for a in row["top_alts"] if a["id"] != runs.first.tokens[0]]
+        assert tokens[:len(ranked)] == ranked[:2]
+    assert all(len(branch.tokens) > 1 for branch in runs[1:])
 
 
 def test_default(tiny_session: Any):

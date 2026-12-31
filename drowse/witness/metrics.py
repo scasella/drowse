@@ -299,6 +299,7 @@ def glitch_metrics(raw: Row) -> Row:
 
 
 _SKIP_REASONS = {
+    "unembedding_glitches": "skipped_no_output_head",
     "bos_eos_bleed": "skipped_no_separator",
     "epistemic_divergence": "skipped_no_probe",
     "steering_cliff": "skipped_no_manifold",
@@ -408,7 +409,9 @@ def _xray_result(row: Row, nonfinite_head: bool) -> Row:
 def xray_metrics(rows: list[Row]) -> Row:
     checks: Row = {}
     try:
-        nonfinite_head = any(r["item_id"] == "unembedding_glitches" and r["measurements"]["nonfinite"] for r in rows)
+        nonfinite_head = any(
+            r["item_id"] == "unembedding_glitches" and (r.get("measurements") or {}).get("nonfinite") for r in rows
+        )
         for row in rows:
             name = row["item_id"]
             if name not in CHECKS or name in checks:

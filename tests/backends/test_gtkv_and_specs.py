@@ -545,3 +545,104 @@ def test_modal_proxy_socket_disconnect(monkeypatch: pytest.MonkeyPatch) -> None:
         assert sent == ["websocket.accept", "websocket.send"]
 
     asyncio.run(scenario())
+
+
+def test_mlx_http_capabilities(mlx_decoder: _Decoder, tmp_path: Any, app_client: Any, isolated_home: Any) -> None:
+    from safetensors.torch import save_file
+    from drowse.memory.register_sidecar import RegisterSidecar
+
+    with DrowseSession.from_pretrained(str(tmp_path), backend="mlx", probes=[]) as session:
+        client = app_client(session)
+
+        def refused(route: str, body: dict[str, Any], message: str) -> None:
+            response = client.post("/drowse/v1/" + route, json=body)
+            assert response.status_code == 422 and message in response.json()["detail"], response.text
+
+        for route, body in (
+            ("sessions/default/extract", {"concept": "freshidea"}),
+            ("sessions/default/probes", {"selector": "freshprobe"}),
+            ("manifolds/generate", {"name": "fresh", "concepts": ["happy", "sad"]}),
+        ):
+            refused(route, body, "extract_from_corpora")
+        refused("memory/sidecar/attach", {}, "final normalization")
+        assert session.sidecar is None
+        with pytest.raises(MemorySurgeryError, match="final normalization"), RegisterSidecar(8, "mock").attached(session.model):
+            pytest.fail("A sidecar must not attach without a final norm")
+
+        # The rejected attachment leaves the session usable. Bias a non-default
+        # token and verify the sampler actually uses it on the next request.
+        token = session.tokenizer.encode("A", add_special_tokens=False)[0]
+        request = dict(prompt="hello", temperature=0, max_tokens=1)
+        response = client.post("/v1/completions", json=dict(request, logit_bias={str(token): 100}))
+        assert response.status_code == 200 and response.json()["choices"][0]["text"] == "A", response.text
+        config: Any = session.model.config
+        for size, index in ((256, 256), (None, 1)):
+            config.vocab_size = size
+            response = client.post("/v1/completions", json=dict(request, logit_bias={str(index): 1}))
+            assert response.status_code == 400, response.text
+        config.vocab_size = 256
+
+        path = tmp_path / "adapters.safetensors"
+        save_file({"model.layers.0.proj.lora_a": torch.eye(8), "model.layers.0.proj.lora_b": torch.eye(8)}, str(path))
+        session.adapters.load(path, name="overlay", mlx_scale=1)
+        refused("adapters/collide", dict(texts="hello", adapter_new="overlay", mode="shift_centroid",
+                                         collision_positions=[0]), "direct PyTorch projection weights")
+        matrix = torch.eye(8).tolist()
+        refused("adapters/leakage", dict(adapter_name="overlay", protected_basis_V=matrix,
+                                        heldout_activations_X=matrix), "floating PyTorch base projection")
+
+
+def test_mlx_readout_guards(mlx_decoder: _Decoder, tmp_path: Any) -> None:
+    from drowse.errors import UnsupportedBlockError
+    from drowse.model.readout import LogitReadout, get_final_norm, get_unembedding
+
+    with DrowseSession.from_pretrained(str(tmp_path), backend="mlx", probes=[]) as session:
+        model: Any = session.model
+        for read in (LogitReadout, get_final_norm, get_unembedding):
+            with pytest.raises(UnsupportedBlockError) as error:
+                read(model)
+            assert error.value.user_message()[0] == 422
+        for family in ("S", "R"):
+            with pytest.raises(UnsupportedBlockError):
+                session.lens.resolve_token("#1", family=family)
+        assert session.lens._residual_width() == 8
+        del model.config.hidden_size
+        with pytest.raises(UnsupportedBlockError):
+            session.lens._residual_width()
+
+
+def test_mlx_greedy_branches(mlx_decoder: _Decoder, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from drowse import SamplingConfig
+    from drowse.reflex import ReflexSpec, generate_with_reflex
+    from drowse.reflex.rules import ReflexRun
+    from tests.support.sessions import register_vectors
+
+    observe = ReflexRun.observe
+
+    def late(self: ReflexRun, tokens: list[int], *args: Any) -> float | None:
+        return observe(self, tokens, *args) if len(tokens) == 3 else None
+
+    monkeypatch.setattr(ReflexRun, "observe", late)
+    with DrowseSession.from_pretrained(str(tmp_path), backend="mlx", probes=[]) as session:
+        register_vectors(session, "truth")
+        session.add_probe("truth")
+        token = session.tokenizer.encode("A", add_special_tokens=False)[0]
+        forwards: list[dict[str, Any]] = []
+
+        def record(_model: Any, _args: Any, kwargs: dict[str, Any]) -> None:
+            forwards.append(kwargs)
+
+        handle = session.model.register_forward_pre_hook(record, with_kwargs=True)
+        runs = generate_with_reflex(
+            session, "Hello", sampling=SamplingConfig(max_tokens=4, temperature=0, logit_bias={token: 100}),
+            reflexes=[ReflexSpec("branch_on_doubt", probe="truth", threshold=1e6, k=3)],
+        )
+        handle.remove()
+        assert runs.first.tokens == [token] * 3
+        replay, = [call for call in forwards if not call["use_cache"]]
+        assert replay["logits_to_keep"] == 1
+        assert replay["input_ids"].tolist()[0] == forwards[0]["input_ids"].tolist()[0] + [token, token]
+        assert all(branch.tokens[:2] == [token, token] for branch in runs[1:])
+        alternatives = [branch.tokens[2] for branch in runs[1:]]
+        assert len(set(alternatives)) == 3 and token not in alternatives
+        assert runs.metrics["branch_token_ids"] == alternatives

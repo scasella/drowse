@@ -16,8 +16,15 @@ from torch import nn
 from typing_extensions import TypedDict
 
 from drowse.base.atomic import write_bytes_atomic
-from drowse.errors import MemorySurgeryError
+from drowse.errors import MemorySurgeryError, UnsupportedBlockError
 from drowse.model.readout import get_final_norm
+
+
+def sidecar_final_norm(model: Any) -> nn.Module:
+    try:
+        return get_final_norm(model)
+    except (ValueError, UnsupportedBlockError, AttributeError) as exc:
+        raise MemorySurgeryError("Register sidecar requires a PyTorch decoder with a final normalization module") from exc
 
 
 @dataclass(frozen=True)
@@ -123,7 +130,7 @@ class RegisterSidecar(nn.Module):
             self.ingest(out)
             return result
 
-        handle = get_final_norm(model).register_forward_hook(hook)
+        handle = sidecar_final_norm(model).register_forward_hook(hook)
         try:
             yield
         finally:

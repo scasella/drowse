@@ -8,7 +8,22 @@ import torch
 import torch.nn as nn
 from transformers import PreTrainedModel
 
+from drowse.errors import UnsupportedBlockError
 from drowse.model.arch import get_layers, text_config
+
+
+def _output_head(model: PreTrainedModel) -> nn.Module:
+    get_head = getattr(model, "get_output_embeddings", None)
+    if not callable(get_head):
+        raise UnsupportedBlockError("Vocabulary readout requires a PyTorch model exposing get_output_embeddings()")
+    out = get_head()
+    if getattr(out, "weight", None) is None:
+        raise ValueError(
+            f"model_type {model.config.model_type!r} exposes no output "
+            "embedding weight (get_output_embeddings() returned "
+            f"{type(out).__name__}); cannot build a vocabulary readout"
+        )
+    return cast(nn.Module, out)
 
 
 def get_unembedding(model: PreTrainedModel) -> torch.Tensor:
@@ -20,15 +35,7 @@ def get_unembedding(model: PreTrainedModel) -> torch.Tensor:
     accessor exists for the Jacobian lens readout. Projected OPT models have
     a head width distinct from the residual width; see get_output_projection.
     """
-    out = model.get_output_embeddings()
-    weight = getattr(out, "weight", None)
-    if weight is None:
-        raise ValueError(
-            f"model_type {model.config.model_type!r} exposes no output "
-            "embedding weight (get_output_embeddings() returned "
-            f"{type(out).__name__}); cannot build a vocabulary readout"
-        )
-    return weight
+    return cast(torch.Tensor, _output_head(model).weight)
 
 
 _FINAL_NORM_ATTRS = ("norm", "final_layernorm", "final_layer_norm", "ln_f", "final_norm")
@@ -50,8 +57,8 @@ class LogitReadout(nn.Module):
 
     def __init__(self, model: PreTrainedModel):
         super().__init__()
+        self.head = _output_head(model)
         self.norm = get_final_norm(model)
-        self.head = cast(nn.Module, model.get_output_embeddings())
         self.projection = model.model.decoder.project_out if model.config.model_type == "opt" else None
         self.softcap = get_logit_softcap(model)
         self.scale = model.logit_scale if model.config.model_type in {"cohere", "cohere2"} else 1.0
@@ -84,6 +91,9 @@ def get_final_norm(model: PreTrainedModel) -> nn.Module:
     the first matching attribute rather than adding a second per-architecture
     accessor table.
     """
+    backend = getattr(model, "backend", None)
+    if backend is not None and getattr(backend, "backend_name", backend) != "torch":
+        raise UnsupportedBlockError("Final norm hooks require a PyTorch decoder")
     layers = get_layers(model)
     for module in model.modules():
         if any(child is layers for child in module.children()):

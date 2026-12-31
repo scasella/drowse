@@ -25,7 +25,7 @@ try {
     return Response.json({ ok: true });
   };
   const run = (name, input) => tools.find(tool => tool.name === name).execute({ ...input, request_id: "test" }, { runtime });
-  const corpus = { selector: "truth", texts: ["a","b","c","d"], domain: "trace" };
+  const corpus = { selector: "truth", texts: ["a","b","c","d"], domain: "trace", layer_band: "late", layers: [1, 2] };
   await run("drowse_compile_probe", corpus);
   await run("drowse_backfill_probe", { name: "local/truth", leaf_node_id: "leaf" });
   await run("drowse_probe_divergence", { probe_name: "truth", node_id: "leaf" });
@@ -38,7 +38,7 @@ try {
   const { default: Panel } = await load("panels/rooms/artifacts/Compile.svelte");
   const { default: History } = await load("panels/rack/ProbeHistory.svelte");
   const panel = render(Panel).body;
-  for (const label of ["Compile a probe", "Geometry probe", "Domain", "Corpus"]) assert.ok(panel.includes(label));
+  for (const label of ["Compile a probe", "Geometry probe", "Domain", "Layer band", "Corpus", "holdout only"]) assert.ok(panel.includes(label));
   const history = render(History, { props: { name: "truth" } }).body;
   assert.match(history, /Backfill thread/);
   assert.match(history, /Confabulation Divergence/);
@@ -46,6 +46,10 @@ try {
   assert.ok(FINISH_REASONS.includes("reflex_stop"));
   const { createGenerationTools } = await load("lib/webmcp/generation.ts");
   const { validateInput } = await load("lib/webmcp/validation.ts");
+  const compiler = tools.find(tool => tool.name === "drowse_compile_probe").inputSchema;
+  validateInput(compiler, corpus);
+  assert.throws(() => validateInput(compiler, { ...corpus, layer_band: "early" }));
+  assert.throws(() => validateInput(compiler, { ...corpus, layers: [1.5] }));
   const schema = createGenerationTools().find(tool => tool.name === "drowse_start_generation").inputSchema;
   const pause = { kind: "verify_pause", probe: "truth" };
   validateInput(schema, { reflexes: [pause, { kind: "anti_collapse" }] });

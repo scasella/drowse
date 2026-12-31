@@ -39,7 +39,7 @@
   let suffix = $state(" is");
   let donor = $state("The capital of France is");
   let recipient = $state("The capital of Canada is");
-  let component = $state<MemoryComponent>("pre_rope_K");
+  let component = $state<MemoryComponent>("full_KV");
   let layers = $state("");
   let heads = $state("");
   let start = $state(0);
@@ -128,6 +128,7 @@
 
   <section class="dw-sec">
     <h3 class="head">K vs V &amp; KV × recurrence</h3>
+    <p class="meta">MLX supports attention transplants with pre_rope_K, V or full_KV. DeltaNet, factorial experiments and the register sidecar require PyTorch.</p>
     <form class="dw-sec" oninput={() => result = undefined} onsubmit={event => {
       event.preventDefault();
       void run("Running transplant…", async () => {

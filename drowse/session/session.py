@@ -47,6 +47,7 @@ from drowse.errors import (
     ConcurrentExtractionError,
     ManifoldNotRegisteredError,
     RequestError,
+    UnsupportedBlockError,
 )
 from drowse.generation.token_callback import TokenSink
 from drowse.model.scene import TurnGrammar
@@ -78,7 +79,7 @@ from drowse.lens.instrument import LensInstrument
 from drowse.sae.instrument import SaeInstrument
 from drowse.sae.runtime import SaeRuntime
 from drowse.memory.lineage import CacheLineageKey, rope_batch_row_canary
-from drowse.memory.register_sidecar import RegisterSidecar
+from drowse.memory.register_sidecar import RegisterSidecar, sidecar_final_norm
 from drowse.model.fingerprint import loaded_model_fingerprint
 from drowse.units.catalog import CatalogBinding
 from drowse.lens.token_counts import TokenCountSource
@@ -430,8 +431,17 @@ class DrowseSession:
         # Corpus generation and the extract/fit/bake glue.  Wired before the
         # probe bootstrap below, which fits stale bundled axes through ``fit``;
         # ``dls`` gates every flat fit's straddle-pruning.
+        def generate_corpus(*args: Any, **kwargs: Any) -> torch.Tensor:
+            generate = getattr(self._model, "generate", None)
+            if not callable(generate):
+                raise UnsupportedBlockError(
+                    "Corpus auto-generation requires a HuggingFace PyTorch model. "
+                    "On MLX, supply explicit corpora with extract_from_corpora."
+                )
+            return cast(torch.Tensor, generate(*args, **kwargs))
+
         self._corpus = CorpusGenerator(
-            lambda *args, **kwargs: self._model.generate(*args, **kwargs),  # pyright: ignore[reportCallIssue]  # transformers stubs don't expose generate
+            generate_corpus,
             self._tokenizer, device=self._device,
             traits=self._chat, scene=lambda: self.scene_grammar,
             model_type=self._renderer.model_type,
@@ -1727,6 +1737,7 @@ class DrowseSession:
 
         busy = "Cannot attach working memory during generation"
         with self._model_exclusive(busy, phase_msg=busy):
+            sidecar_final_norm(self._forward_model())
             fingerprint = loaded_model_fingerprint(self.model, self.model_id)
             width = self.model_info["hidden_dim"]
             if sidecar is None:

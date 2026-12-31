@@ -10,7 +10,7 @@ export interface StabilityZones {
 
 export function positiveZones(scan: StabilityEnvelopeJSON): StabilityZones {
   return {
-    min: 0, max: Math.max(...scan.points.map(point => point.alpha)),
+    min: 0, max: Math.max(0, ...scan.points.map(point => point.alpha)),
     safeMax: scan.safe_max_alpha ?? undefined, cautionMax: scan.caution_max_alpha ?? undefined,
     collapseAt: scan.collapse_alpha ?? undefined,
   };

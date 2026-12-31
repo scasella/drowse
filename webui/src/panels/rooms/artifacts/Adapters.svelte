@@ -1,3 +1,11 @@
+<script module lang="ts">
+  import type { Spectrum } from "../../../lib/types";
+
+  export function peakFrobenius(spectra: Spectrum[]): number {
+    return Math.max(0, ...spectra.map(row => row.frobenius));
+  }
+</script>
+
 <script lang="ts">
   import { onMount } from "svelte";
   import { Switch } from "@stdlogits/logprob";
@@ -6,6 +14,7 @@
   import HeatmapCell from "../../../lib/charts/HeatmapCell.svelte";
   import { runtimeClient } from "../../../lib/runtime/client";
   import { userFacingError } from "../../../lib/runtime/userFacingError";
+  import { genStatus } from "../../../lib/stores/chat.svelte";
   import { adapterState, promptLines, refreshAdapters } from "../../../lib/stores/adapters.svelte";
   import type { AdapterOptions } from "../../../lib/runtime/contracts";
   import type { AdapterInfo, LeakageReport, WeightAudit } from "../../../lib/types";
@@ -16,6 +25,7 @@
   let name = $state("");
   let mlxScale = $state<number>();
   let busy = $state(false);
+  const disabled = $derived(busy || genStatus.active);
   let error = $state("");
   let audit = $state<WeightAudit>();
   const mounted = $derived(adapterState.mounted);
@@ -37,7 +47,7 @@
   const leakage = $derived(measurement?.request === leakageRequest ? measurement.report : undefined);
 
   async function measureLeakage() {
-    if (!service || busy || measuring) return;
+    if (!service || disabled || measuring) return;
     const request = leakageRequest;
     measuring = true;
     leakageError = "";
@@ -64,7 +74,7 @@
   onMount(() => { void run(refreshAdapters, false); });
 
   function update(item: AdapterInfo, change: AdapterOptions) {
-    if (service) void run(() => service.update(item.name, change));
+    if (service && !disabled) void run(() => service.update(item.name, change));
   }
 
   function toggle<T>(filter: T[] | null, value: T, all: T[]): T[] | null {
@@ -80,10 +90,11 @@
       <div class="dw-sec-head">
         <span class="head">Mounted LoRAs</span>
         <span class="meta">{mounted.filter(a => a.enabled).length} enabled · {mounted.length} loaded</span>
-        <button class="dw-text" disabled={busy} onclick={() => run(refreshAdapters, false)}>Refresh</button>
+        <button class="dw-text" {disabled} onclick={() => run(refreshAdapters, false)}>Refresh</button>
       </div>
       <form onsubmit={event => {
         event.preventDefault();
+        if (disabled) return;
         void run(async () => {
           await service.load({ path: path.trim(), name: name.trim() || undefined, mlx_scale: mlxScale });
           path = ""; name = ""; mlxScale = undefined;
@@ -92,36 +103,38 @@
         <input class="path" aria-label="Server path" placeholder="PEFT folder or MLX file on the server" required bind:value={path} />
         <input aria-label="Adapter name" placeholder="Name (optional)" bind:value={name} />
         <input aria-label="MLX direct scale" type="number" step="any" placeholder="MLX scale" bind:value={mlxScale} />
-        <button class="dw-button" disabled={busy || !path.trim()}>Load LoRA</button>
+        <button class="dw-button" disabled={disabled || !path.trim()}>Load LoRA</button>
       </form>
       {#if error}<p role="alert">{error}</p>{/if}
       {#if busy}<p class="meta" role="status">Updating adapters…</p>{/if}
       {#each mounted as item (item.name)}
         <article>
           <div class="dw-row">
-            <Switch checked={item.enabled} label={item.name} onchange={enabled => update(item, { enabled })} />
+            <fieldset {disabled}>
+              <Switch checked={item.enabled} label={item.name} onchange={enabled => update(item, { enabled })} />
+            </fieldset>
             <span class="meta" title={item.sha256}>{item.format.toUpperCase()} · {item.sha256.slice(0, 12)}</span>
-            <button class="dw-text end" disabled={busy} onclick={() => run(() => service.unload(item.name))}>Unload</button>
+            <button class="dw-text end" {disabled} onclick={() => run(() => service.unload(item.name))}>Unload</button>
           </div>
           <form class="scale" onchange={event => update(item, { scale: Number((event.target as HTMLInputElement).value) })}>
             <span>Scale</span>
-            <Slider value={item.scale} min={Math.min(-2,item.scale)} max={Math.max(2,item.scale)} step={0.05} disabled={busy} ariaLabel={item.name + " scale"} />
+            <Slider value={item.scale} min={Math.min(-2,item.scale)} max={Math.max(2,item.scale)} step={0.05} {disabled} ariaLabel={item.name + " scale"} />
             <output>{item.scale.toFixed(2)}</output>
           </form>
           <details>
             <summary>{item.layers?.length ?? item.available_layers.length} layers · {item.sites?.length ?? item.available_sites.length} sites{item.positions ? ` · ${item.positions.length} positions` : ""}</summary>
             <div class="dw-row">
               {#each item.available_sites as site}
-                <button class="chip" aria-pressed={!item.sites || item.sites.includes(site)} disabled={busy}
+                <button class="chip" aria-pressed={!item.sites || item.sites.includes(site)} {disabled}
                   onclick={() => update(item, { sites: toggle(item.sites, site, item.available_sites) })}>{site}</button>
               {/each}
             </div>
             <div class="dw-row">
               {#each item.available_layers as layer}
-                <button class="chip" aria-pressed={!item.layers || item.layers.includes(layer)} disabled={busy}
+                <button class="chip" aria-pressed={!item.layers || item.layers.includes(layer)} {disabled}
                   onclick={() => update(item, { layers: toggle(item.layers, layer, item.available_layers) })}>L{layer}</button>
               {/each}
-              <button class="dw-text" disabled={busy} onclick={() => update(item, { layers: null, sites: null, positions: null })}>Reset filters</button>
+              <button class="dw-text" {disabled} onclick={() => update(item, { layers: null, sites: null, positions: null })}>Reset filters</button>
             </div>
           </details>
         </article>
@@ -131,12 +144,12 @@
       <section class="dw-sec">
         <div class="dw-sec-head">
           <span class="head">ΔW anatomy</span>
-          <button class="dw-quiet" disabled={busy} onclick={() => run(async () => { audit = await service.audit({}); }, false)}>Audit weights</button>
+          <button class="dw-quiet" {disabled} onclick={() => run(async () => { audit = await service.audit({}); }, false)}>Audit weights</button>
         </div>
         <p class="meta">Frobenius norms use file scales and all sites. Runtime filters and scale changes apply to the scans below.</p>
         {#if audit}
           {#each audit.adapters as result}
-            {@const peak = Math.max(...result.spectra.map(r => r.frobenius))}
+            {@const peak = peakFrobenius(result.spectra)}
             {@const sites = [...new Set(result.spectra.map(r => r.site))]}
             <div class="dw-facts"><b>{result.name}</b><span>‖ΔW‖ {result.frobenius.toPrecision(4)}</span>
               {#each Object.entries(result.bands) as [band, value]}<span>{band} {value.toPrecision(3)}</span>{/each}
@@ -193,7 +206,7 @@
         <div class="dw-row">
           <label>Basis rank <input type="number" min="1" max="64" disabled={measuring} bind:value={basisRank} /></label>
           <button class="dw-quiet" onclick={measureLeakage}
-            disabled={busy || measuring || !leakageRequest.protected_texts.length || !leakageRequest.texts.length
+            disabled={disabled || measuring || !leakageRequest.protected_texts.length || !leakageRequest.texts.length
               || !Number.isInteger(basisRank) || basisRank < 1 || basisRank > 64}>Measure leakage</button>
           {#if measuring}<span class="meta" role="status">Measuring…</span>{/if}
         </div>
@@ -226,6 +239,8 @@
 <style>
   .lab, article { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); min-width: 0; max-width: 940px; font: var(--type-small); }
   article { padding: var(--s4); background: var(--wash); border-radius: var(--r-box); gap: var(--s2); }
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  fieldset:disabled :global(.switch) { opacity: 0.6; cursor: default; }
   form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
   input, textarea { flex: 1 1 105px; min-width: 0; padding: var(--s3); background: var(--field); border-radius: var(--r-row); border: 0; font: var(--type-small); color: var(--ink); }
   .prompts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: var(--s3); }

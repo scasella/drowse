@@ -45,6 +45,14 @@ try {
   for (const label of ["Run 7-Point Model X-Ray", "Seal current thread", "Zero-DL Offline Witness Verifier",
     "Re-run on my GPU", "Verify Sealed", 'aria-label="Witness bundle file"']) assert.ok(body.includes(label), label);
 
+  const { genStatus } = await load("lib/stores/chat.svelte.ts");
+  genStatus.active = true;
+  const generating = render(ModelWitness).body;
+  assert.match(generating, /<button[^>]*disabled[^>]*>Run 7-Point Model X-Ray/);
+  assert.match(generating, /<button[^>]*disabled[^>]*>Seal current thread/);
+  assert.match(generating, /<input(?![^>]*disabled)[^>]*type="file"/);
+  genStatus.active = false;
+
   const { verifyWitnessBundle: verify } = await load("lib/witness/verifyWitnessBundle.ts");
   globalThis.fetch = () => assert.fail("Offline verification made a request");
   const files = fixture(), archive = zip(files), wrapper = json(files);

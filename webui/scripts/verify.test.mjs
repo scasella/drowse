@@ -14,6 +14,11 @@ try {
   const { default: Lab } = await server.ssrLoadModule("/src/drawers/TemplateLabDrawer.svelte");
   const props = { min: -1, max: 1, value: .2 };
   assert.doesNotMatch(render(Slider, { props }).body, /linear-gradient/);
+  const { positiveZones, stabilityTrack } = await server.ssrLoadModule("/src/lib/stability.ts");
+  const empty = positiveZones({ points: [] });
+  assert.equal(empty.max, 0);
+  assert.equal(stabilityTrack(empty, -1, 1), undefined);
+  assert.equal(positiveZones({ points: [{ alpha: 0.8 }, { alpha: 0.2 }] }).max, 0.8);
   const zones = { min: 0, max: .8, safeMax: .2, cautionMax: .4, collapseAt: .6 };
   const track = render(Slider, { props: { ...props, zones } }).body;
   assert.match(track, /linear-gradient.*0\.5\).*var\(--deep\).*0\.6\).*var\(--ink3\).*0\.7\).*var\(--late\).*0\.8\).*0\.9\)/);

@@ -12,6 +12,7 @@ import { runtimeClient } from "./runtime/client";
 import { apiSessions, apiTree } from "./runtime/services";
 import {
   attachProbe,
+  clearReflexEvents,
   currentLoomTreeSnapshot,
   detachProbe,
   highlightState,
@@ -126,6 +127,7 @@ export async function restoreConversationSnapshot(
     },
     rollback: rollbackWorkspace,
   });
+  clearReflexEvents();
   return {
     turns: portableSnapshot.tree.nodes.filter((node) => node.parent_id !== null).length,
     terms: portableSnapshot.steerRack.length,

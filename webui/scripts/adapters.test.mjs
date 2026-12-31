@@ -32,7 +32,9 @@ try {
   await update.execute({ name: "test", scale: -1, request_id: "changed" }, { runtime: client });
   assert.deepEqual(calls.find(c => c[1] === "PATCH"), ["/drowse/v1/adapters/test", "PATCH", { scale: -1 }]);
   const { render } = await server.ssrLoadModule("svelte/server");
-  const { default: Panel } = await load("panels/rooms/artifacts/Adapters.svelte");
+  const { default: Panel, peakFrobenius } = await load("panels/rooms/artifacts/Adapters.svelte");
+  assert.equal(peakFrobenius([]), 0);
+  assert.equal(peakFrobenius([{ frobenius: 3 }, { frobenius: 2 }]), 3);
   const html = render(Panel).body;
   for (const label of ["Load LoRA", "o_proj", "ΔW anatomy", "Scan collisions", "Compare completions"]) assert.ok(html.includes(label), label);
   for (const label of ["Nullspace leakage", "Measure leakage", "Preview site filter", "Preview input nullspace"]) assert.ok(html.includes(label), label);

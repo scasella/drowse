@@ -64,7 +64,8 @@ try {
   }
   assert.match(controls, /<fieldset[^>]*disabled/);
   const {
-    reflexConfig, activeReflexSpecs, reflexEventState, applyDivergenceReport, divergenceState,
+    reflexConfig, activeReflexSpecs, reflexEventState, clearReflexEvents, recordReflexEvents,
+    applyDivergenceReport, divergenceState,
     probeRack, setHighlightTarget, chatLog, ensureRuntimeChannel, sendSubmit, sendGenerate,
     sendFork, sendTextFork, toasts,
   } = await load("lib/stores.svelte.ts");
@@ -186,7 +187,7 @@ try {
     divergence: [0, 0.6, 0.5, -0.1, null], spans: [{ start: 1, end: 3, peak_divergence: 0.6 }],
     scored_tokens: 4, flagged_tokens: 2, mean_divergence: 0.25, peak_divergence: 0.6,
   };
-  applyDivergenceReport(tokens, "leaf", "truth", report);
+  applyDivergenceReport(tokens, "truth", report);
   assert.deepEqual(tokens.map(score), [0, 0.6 * HIGHLIGHT_SAT, 0.5 * HIGHLIGHT_SAT, 0, undefined]);
   assert.deepEqual(tokens.map(isDoubtSpanToken), [false, true, true, false, false]);
   assert.equal(doubtSpanTooltip(tokens[3]), "Confabulation divergence -0.100");
@@ -201,9 +202,24 @@ try {
   assert.ok(isDoubtSpanToken(tokens[1]));
   assert.equal(doubtSpanTooltip(tokens[3]), undefined);
   const revision = divergenceState.revision;
-  applyDivergenceReport([], "other", "truth", report);
+  applyDivergenceReport([], "truth", report);
   assert.equal(divergenceState.revision, revision + 1);
   assert.equal(score(tokens[1]), undefined);
   assert.equal(isDoubtSpanToken(tokens[1]), false);
+  clearReflexEvents();
+  assert.equal(reflexEventState.byNode.size, 0);
+  assert.equal(reflexEventState.last, null);
+  assert.equal(chatLog.turns.at(-1).reflexEvents, undefined);
+  assert.doesNotMatch(render(Controls).body, /gap 0.750/);
+
+  // A restore from another client can reuse the entire active path.
+  for (const duringRecovery of [false, true]) {
+    recordReflexEvents("leaf", events);
+    if (duringRecovery) emit({ type: "resync", dropped: 1 });
+    emit({ type: "tree_mutated", op: "restore", rev: 1 });
+    await ensureRuntimeChannel();
+    assert.equal(reflexEventState.byNode.size, 0);
+    assert.equal(reflexEventState.last, null);
+  }
   console.log("Compiler, historical readings and optional HTTP tools passed");
 } finally { await server.close(); }

@@ -15,6 +15,7 @@
   import { onMount } from "svelte";
   import Bar from "../../lib/charts/Bar.svelte";
   import HeatmapCell from "../../lib/charts/HeatmapCell.svelte";
+  import { downloadBlob } from "../../lib/download";
   import { runtimeClient } from "../../lib/runtime/client";
   import type { MemoryComponent } from "../../lib/runtime/contracts";
   import { userFacingError } from "../../lib/runtime/userFacingError";
@@ -33,7 +34,8 @@
   let status = $state<MemoryStatus>();
   let parity = $state<ReplayParity>();
   let result = $state<TransplantResult>();
-  let error = $state("");
+  let pollError = $state("");
+  let actionError = $state("");
   let busy = $state("");
   let prefix = $state("The capital of France");
   let suffix = $state(" is");
@@ -59,8 +61,9 @@
     refreshing = true;
     try {
       const next = await service.status();
+      pollError = "";
       if (!busy) status = next;
-    } catch (err) { error = userFacingError(err); }
+    } catch (err) { pollError = userFacingError(err); }
     finally { refreshing = false; }
   }
 
@@ -73,20 +76,17 @@
   async function run(label: string, task: () => Promise<void>) {
     if (disabled) return;
     busy = label;
-    error = "";
+    actionError = "";
     try { await task(); }
-    catch (err) { error = userFacingError(err); }
+    catch (err) { actionError = userFacingError(err); }
     finally { busy = ""; }
   }
 
   async function save() {
     const file = await service.export();
     const bytes = Uint8Array.from(atob(file.safetensors_base64), ch => ch.charCodeAt(0));
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
-    link.download = `register-${file.sha256.slice(0, 12)}.safetensors`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    downloadBlob(new Blob([bytes], { type: "application/octet-stream" }),
+      `register-${file.sha256.slice(0, 12)}.safetensors`);
   }
 </script>
 
@@ -96,7 +96,8 @@
     <span class="meta" role="status">{busy || (genStatus.active ? "Generating…" : "")}</span>
     <button class="dw-text" {disabled} onclick={refresh}>Refresh</button>
   </div>
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if actionError}<p role="alert">{actionError}</p>{/if}
+  {#if pollError}<p role="alert">{pollError}</p>{/if}
   <section class="dw-sec">
     <div class="dw-sec-head">
       <h3 class="head">State lineage &amp; parity</h3>
@@ -239,7 +240,7 @@
   .memory :is(p, h3) { margin: 0; }
   .dw-room-head .dw-text { margin-left: auto; }
   .dw-sec-head { flex-wrap: wrap; gap: var(--s2); }
-  section + section { border-top: 1px solid var(--wash2); padding-top: var(--s5); }
+  section + section { padding-top: var(--s5); }
   .hash, .register { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3); background: var(--wash); border-radius: var(--r-row); }
   .hash { flex-wrap: wrap; color: var(--ink3); }
   code { overflow-wrap: anywhere; color: var(--ink); }

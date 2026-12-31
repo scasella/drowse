@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { downloadBlob } from "../../lib/download";
   import { runtimeClient } from "../../lib/runtime/client";
   import { ApiError, describeError } from "../../lib/runtime/errors";
+  import { genStatus } from "../../lib/stores/chat.svelte";
   import type { ModelXRayJSON, WitnessReplayJSON, WitnessVerificationJSON } from "../../lib/types";
   import { checks } from "../../lib/witness/metrics";
   import { MAX_WITNESS_BYTES, verifyWitnessBundle, type OfflineReport } from "../../lib/witness/verifyWitnessBundle";
@@ -51,6 +53,7 @@
   let archive = $state.raw<Uint8Array>();
   let fileReplay = $state.raw<WitnessReplayJSON>();
   let busy = $state("");
+  const serverDisabled = $derived(!!busy || genStatus.active);
   let liveError = $state("");
   let fileError = $state("");
   let fileAction = $state(false);
@@ -90,12 +93,7 @@
 
   async function download() {
     const hash = await sealed();
-    const blob = await service.download!(hash);
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = hash + ".drowse-witness.zip";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    downloadBlob(await service.download!(hash), hash + ".drowse-witness.zip");
   }
 
   async function audit(replay: boolean) {
@@ -168,8 +166,8 @@
     </div>
     <p>Check the loaded model without editing your conversation, or seal the completed turns on the active Loom path.</p>
     <div class="dw-row">
-      <button class="dw-button" disabled={!!busy} onclick={() => run("Running X-Ray…", () => activate(false))}>Run 7-Point Model X-Ray</button>
-      <button class="dw-quiet" disabled={!!busy} onclick={() => run("Sealing…", () => activate(true))}>Seal current thread</button>
+      <button class="dw-button" disabled={serverDisabled} onclick={() => run("Running X-Ray…", () => activate(false))}>Run 7-Point Model X-Ray</button>
+      <button class="dw-quiet" disabled={serverDisabled} onclick={() => run("Sealing…", () => activate(true))}>Seal current thread</button>
     </div>
     {#if xray}
       <div class="cards">
@@ -191,10 +189,10 @@
       {#if digest}{@render hash(digest)}{/if}
       <div class="dw-row">
         {#if service.download}
-          <button class="dw-quiet" disabled={!!busy || !ready} onclick={() => run("Downloading…", download)}>Seal &amp; Download (.zip)</button>
+          <button class="dw-quiet" disabled={serverDisabled || !ready} onclick={() => run("Downloading…", download)}>Seal &amp; Download (.zip)</button>
         {/if}
-        <button class="dw-quiet" disabled={!!busy || !ready} onclick={() => run("Verifying…", () => audit(false))}>Verify Sealed</button>
-        <button class="dw-quiet" disabled={!!busy || !ready} onclick={() => run("Replaying…", () => audit(true))}>Re-run on my GPU</button>
+        <button class="dw-quiet" disabled={serverDisabled || !ready} onclick={() => run("Verifying…", () => audit(false))}>Verify Sealed</button>
+        <button class="dw-quiet" disabled={serverDisabled || !ready} onclick={() => run("Replaying…", () => audit(true))}>Re-run on my GPU</button>
       </div>
       {#if liveError}<p role="alert">{liveError}</p>{/if}
       {#if verification}{@render verdict(verification)}{/if}
@@ -220,7 +218,7 @@
       {@render verdict(offline)}
       {#if archive && service.uploadAudit}
         <div class="dw-row">
-          <button class="dw-button" disabled={!!busy} onclick={() => run("Uploading and replaying…", replayFile, true)}>Re-run on my GPU</button>
+          <button class="dw-button" disabled={serverDisabled} onclick={() => run("Uploading and replaying…", replayFile, true)}>Re-run on my GPU</button>
           <span class="meta">Replay sends this ZIP to your local server and uses the loaded model.</span>
         </div>
       {/if}

@@ -70,7 +70,7 @@ import {
   snapshotProbeBaseline,
   updateProbesFromReadings,
 } from "./probes.svelte";
-import { activeReflexSpecs, recordReflexEvents } from "./reflex.svelte";
+import { activeReflexSpecs, clearReflexEvents, recordReflexEvents } from "./reflex.svelte";
 import { buildSamplingPayload, samplingState } from "./sampling.svelte";
 import { refreshSession } from "./session.svelte";
 import {
@@ -193,6 +193,14 @@ export function ensureRuntimeChannel(
     // from the authoritative tree, holding later frames until it lands.
     if (disposition === "tree_resync") beginTreeRecovery(loomTree.rev);
   };
+  const dispatchBuffered = (msg: WSServerMessage, snapshotRev: number): void => {
+    if (msg.type === "tree_mutated" && msg.rev <= snapshotRev) {
+      // The snapshot covers the mutation, but it can't clear client-only events.
+      if (msg.op === "restore" || msg.op === "reset") clearReflexEvents();
+      return;
+    }
+    dispatch(msg);
+  };
   const clearConnection = (): void => {
     if (wsConn.channel !== channel) return;
     tokenQueue.flush();
@@ -235,13 +243,7 @@ export function ensureRuntimeChannel(
         treeRecovering = false;
         requiredTreeRevision = 0;
         const pending = treeRecoveryBuffer.splice(0);
-        for (const buffered of pending) {
-          if (
-            buffered.type === "tree_mutated" &&
-            buffered.rev <= loomTree.rev
-          ) continue;
-          dispatch(buffered);
-        }
+        for (const buffered of pending) dispatchBuffered(buffered, loomTree.rev);
       } catch (error) {
         if (wsConn.channel !== channel || serial !== treeRecoverySerial) return;
         treeRecovering = false;
@@ -352,11 +354,10 @@ export function ensureRuntimeChannel(
       });
       rehydrating = false;
       for (const msg of bufferedMessages) {
-        if (msg.type === "tree_mutated" && msg.rev <= snap.rev) continue;
         if (msg.type === "error" && msg.code === "EVENT_SEQUENCE_GAP") {
           recoverSequenceGap(msg);
         } else {
-          dispatch(msg);
+          dispatchBuffered(msg, snap.rev);
         }
       }
       bufferedMessages.length = 0;
@@ -477,6 +478,7 @@ function handleWsMessage(msg: WSServerMessage, receivedAt = performance.now()): 
       // former parent, so every connected client crosses an authoritative
       // full-snapshot barrier for this operation.
       if (msg.op === "restore") {
+        clearReflexEvents();
         return "tree_resync";
       }
       // Apply the delta; on rev gap, full re-fetch.

@@ -1,6 +1,6 @@
 import { SvelteMap } from "svelte/reactivity";
-import { HIGHLIGHT_SAT } from "../tokens";
 import type { DivergenceReport, ReflexEvent, ReflexSpec, TokenScore } from "../types";
+import { chatLog } from "./chat.svelte";
 
 export const reflexConfig = $state({
   antiCollapse: {
@@ -71,16 +71,20 @@ export function recordReflexEvents(nodeId: string | null, events: ReflexEvent[])
   reflexEventState.last = events[events.length - 1];
 }
 
+export function clearReflexEvents(): void {
+  reflexEventState.byNode.clear();
+  reflexEventState.last = null;
+  // Restoring a snapshot can reuse turns with the same node ids.
+  for (const turn of chatLog.turns) delete turn.reflexEvents;
+}
+
 export const divergenceState = $state({
-  nodeId: null as string | null,
   probeName: null as string | null,
-  report: null as DivergenceReport | null,
   mu: 0,
   sigma: 1,
   confFloor: 0.8,
   doubtCeiling: 0,
   revision: 0,
-  scores: new WeakMap<TokenScore, number>(),
   rawGap: new WeakMap<TokenScore, number>(),
   flagged: new WeakSet<TokenScore>(),
 });
@@ -91,25 +95,22 @@ export function divergenceGap(p: number, z: number, mu = 0, sigma = 1): number {
 
 export function applyDivergenceReport(
   tokens: TokenScore[],
-  nodeId: string,
   probeName: string,
   report: DivergenceReport,
 ): void {
-  const scores = new WeakMap<TokenScore, number>();
   const rawGap = new WeakMap<TokenScore, number>();
   const flagged = new WeakSet<TokenScore>();
   tokens.forEach((tok, i) => {
     const v = report.divergence[i];
     if (v == null) return;
     rawGap.set(tok, v);
-    scores.set(tok, Math.max(0, v) * HIGHLIGHT_SAT);
   });
   for (const span of report.spans) {
     for (let i = Math.max(0, span.start); i < Math.min(span.end, tokens.length); i++) {
       flagged.add(tokens[i]);
     }
   }
-  Object.assign(divergenceState, { nodeId, probeName, report, scores, rawGap, flagged });
+  Object.assign(divergenceState, { probeName, rawGap, flagged });
   divergenceState.revision++;
 }
 

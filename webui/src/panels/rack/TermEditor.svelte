@@ -29,6 +29,7 @@
     lensTokenText,
     steerRack,
   } from "../../lib/stores/steering.svelte";
+  import { genStatus } from "../../lib/stores/chat.svelte";
   import { sessionState } from "../../lib/stores/session.svelte";
   import { probeRack } from "../../lib/stores/probes.svelte";
   import { fitGeometry } from "../../lib/manifolds/fitKind";
@@ -120,7 +121,7 @@
   const current = $derived(scan?.selector === selector ? scan : null);
   const zones = $derived(current ? positiveZones(current) : undefined);
   async function scanStrength() {
-    if (!selector || scanning || !runtimeClient.verify) return;
+    if (!selector || scanning || genStatus.active || !runtimeClient.verify) return;
     const target = selector;
     scanning = true;
     scanError = null;
@@ -381,7 +382,7 @@
       </div>
       {#if selector && runtimeClient.verify}
         <div class="dw-row">
-          <button type="button" class="dw-text" disabled={scanning} onclick={scanStrength}
+          <button type="button" class="dw-text" disabled={scanning || genStatus.active} onclick={scanStrength}
             data-tip="Test this term alone on two prompts, 32 tokens each, from 0 to 1.">{scanning ? "Scanning…" : "Scan safe α"}</button>
           <span class="meta" role="status">
             {#if current}

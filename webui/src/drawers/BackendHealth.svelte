@@ -103,13 +103,13 @@
 {/if}
 
 <style>
-  summary, .result { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
-  summary { cursor: pointer; font-weight: 600; }
+  summary, .result { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); }
+  summary { cursor: pointer; font: var(--type-head); }
   summary::before { content: "+"; }
   details[open] summary::before { content: "−"; }
   summary span { margin-left: auto; }
-  fieldset, label { display: grid; min-width: 0; gap: .4rem; }
-  fieldset { padding: .8rem 0; border: none; margin: 0; gap: .7rem; }
-  input, textarea, select { min-width: 0; padding: .5rem; color: inherit; background: var(--wash); border: none; border-radius: .4rem; }
-  .result { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; padding-block: .25rem; }
+  fieldset, label { display: grid; min-width: 0; gap: var(--s2); }
+  fieldset { padding: var(--s3) 0; border: none; margin: 0; gap: var(--s3); }
+  input, textarea, select { min-width: 0; padding: var(--s2); color: inherit; background: var(--wash); border: none; border-radius: var(--r-row); }
+  .result { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; padding-block: var(--s1); }
 </style>

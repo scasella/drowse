@@ -17,6 +17,7 @@ import type { LoomNodeJSON, LoomTreeJSON } from "../types";
 import type { CastMemberJSON, ChatTurn, TokenScore } from "../types";
 import { pushToast } from "./toasts.svelte";
 import { chatLog, genStatus } from "./chat.svelte";
+import { clearReflexEvents } from "./reflex.svelte";
 import { reconcileTokenSelection } from "./selection.svelte";
 import { authoredRowIndex, rowGeometry } from "../tokenRows";
 import { invalidateEdgeLabels } from "./loomUi.svelte";
@@ -270,6 +271,8 @@ let hydratedFrom = new Map<string, LoomNodeJSON>();
 export function syncChatLogFromTree(preserveLiveTokens = true): void {
   if (!loomTree.loaded) return;
   const path = loomTree.activePath;
+  // Clear chat navigates to the existing root, keeping the other branches.
+  if (!path.length || loomTree.active_node_id === loomTree.root_id) clearReflexEvents();
   if (path.length === 0) {
     chatLog.turns = [];
     chatLog.pendingIndex = null;
@@ -393,6 +396,7 @@ export function applyTreeSnapshot(
   ) return false;
   if (loomTree.loaded && (snap.model_id !== loomTree.modelId || snap.session_id !== loomTree.session_id ||
     snap.root_id !== loomTree.root_id)) {
+    clearReflexEvents();
     loomTree.pendingNodeId = null;
     Object.assign(genStatus, {
       active: false,

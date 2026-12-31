@@ -1,8 +1,10 @@
 <script lang="ts">
   import Select from "../../../lib/Select.svelte";
+  import { downloadBlob } from "../../../lib/download";
   import { runtimeClient } from "../../../lib/runtime/client";
   import { userFacingError } from "../../../lib/runtime/userFacingError";
   import type { CompileResponse } from "../../../lib/types";
+  import { genStatus } from "../../../lib/stores/chat.svelte";
   import { probeRack } from "../../../lib/stores/probes.svelte";
 
   const service = runtimeClient.compiler;
@@ -19,7 +21,7 @@
   const fmt = (v: number | null) => v === null ? "—" : v.toFixed(3);
 
   async function compile() {
-    if (!service || busy) return;
+    if (!service || busy || genStatus.active) return;
     error = copied = "";
     report = undefined;
     busy = true;
@@ -40,11 +42,7 @@
   }
 
   function download(name: string, source: string) {
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([source], { type: "text/plain;charset=utf-8" }));
-    link.download = name;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    downloadBlob(new Blob([source], { type: "text/plain;charset=utf-8" }), name);
   }
 </script>
 
@@ -70,7 +68,7 @@
           <textarea rows="8" required disabled={busy} bind:value={corpus} placeholder="One document per line, or a JSON array of strings for multiline examples. Supply at least four."></textarea>
         </label>
         <div class="dw-row">
-          <button class="dw-button" disabled={busy || !selector.trim() || !corpus.trim()}>{busy ? "Scoring corpus…" : "Compile"}</button>
+          <button class="dw-button" disabled={busy || genStatus.active || !selector.trim() || !corpus.trim()}>{busy ? "Scoring corpus…" : "Compile"}</button>
           <span class="meta">30% holdout · up to 12 weights</span>
         </div>
       </form>

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { downloadBlob } from "../../lib/download";
+  import { genStatus } from "../../lib/stores/chat.svelte";
   import type { RuntimePlatonicService } from "../../lib/runtime/contracts";
   import type { CircuitSignature, CircuitTransferReport } from "../../lib/types";
   import { userFacingError } from "../../lib/runtime/userFacingError";
@@ -9,11 +11,13 @@
   let contrasts = $state("");
   let signature = $state<File | null>(null);
   let busy = $state(false);
+  const disabled = $derived(busy || genStatus.active);
   let error = $state("");
   let report = $state<CircuitTransferReport | null>(null);
   const canAdd = $derived(selected && /^L\d+\/(Q|ov)\d+$/.test(selected) && !units.split(/[\s,]+/).includes(selected));
 
   async function run(mode: "export" | "transfer") {
+    if (disabled) return;
     busy = true;
     error = "";
     report = null;
@@ -23,11 +27,7 @@
           units: units.split(/[\s,]+/).filter(Boolean),
           probe_prompts: probes.split("\n").map(s => s.trim()).filter(Boolean),
         });
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], { type: "application/json" }));
-        link.download = "circuit.json";
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        downloadBlob(new Blob([JSON.stringify(result, null, 2)], { type: "application/json" }), "circuit.json");
       } else if (signature) {
         const source: CircuitSignature = JSON.parse(await signature.text());
         const items = JSON.parse(contrasts);
@@ -53,7 +53,7 @@
       <input id="circuit-units" bind:value={units} placeholder="L2/Q0, L3/Q1" disabled={busy} />
       <label for="circuit-probes">Yes/no probes · one per line</label>
       <textarea id="circuit-probes" bind:value={probes} rows="4" disabled={busy}></textarea>
-      <button class="dw-quiet" disabled={busy || !units.trim() || !probes.trim()} onclick={() => run("export")}>Export signature</button>
+      <button class="dw-quiet" disabled={disabled || !units.trim() || !probes.trim()} onclick={() => run("export")}>Export signature</button>
     </section>
     <section>
       <label for="circuit-file">Source signature</label>
@@ -62,7 +62,7 @@
       <label for="circuit-test">Held-out contrasts · JSON array</label>
       <textarea id="circuit-test" rows="4" disabled={busy} bind:value={contrasts} oninput={() => report = null}
         placeholder={'[{"prompt":"Can penguins fly?", "positive":"yes", "negative":"no", "direction":-1}]'}></textarea>
-      <button class="dw-quiet" disabled={busy || !signature || !contrasts.trim()} onclick={() => run("transfer")}>Transfer circuit</button>
+      <button class="dw-quiet" disabled={disabled || !signature || !contrasts.trim()} onclick={() => run("transfer")}>Transfer circuit</button>
     </section>
   </div>
   <p class="meta">Direction +1 predicts higher positive log odds after mean ablation, −1 lower. Omit it to use the source circuit’s sign.</p>

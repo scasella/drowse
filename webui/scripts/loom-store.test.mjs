@@ -15,7 +15,8 @@ try {
   let treeReads = 0;
   let fetchedSnapshot;
   const { installRuntimeClient } = await server.ssrLoadModule("/src/lib/runtime/registry.ts");
-  installRuntimeClient({ mode: "browser", tree: {
+  installRuntimeClient({ mode: "browser", sessions: { validateSteering: async () => ({ valid: true }) }, tree: {
+    restore: async tree => { fetchedSnapshot = tree; },
     get: async () => { treeReads += 1; return fetchedSnapshot; },
     edgeLabel: (parent, child) => new Promise((resolve, reject) => requests.push({ parent, child, resolve, reject })),
     filter: expr => new Promise((resolve, reject) => filters.push({ expr, resolve, reject })),
@@ -26,6 +27,12 @@ try {
   const { fetchEdgeLabel, edgeLabelCache, invalidateEdgeLabels, applyTreeFilter, clearTreeFilter, filterState, loomUiState } =
     await server.ssrLoadModule("/src/lib/stores/loomUi.svelte.ts");
   const { chatLog, genStatus, clearChat } = await server.ssrLoadModule("/src/lib/stores/chat.svelte.ts");
+  const { recordReflexEvents, reflexEventState } = await server.ssrLoadModule("/src/lib/stores/reflex.svelte.ts");
+  const pulse = { kind: "anti_collapse", action: "pulse", position: 2 };
+  function assertReflexesCleared() {
+    assert.equal(reflexEventState.byNode.size, 0);
+    assert.equal(reflexEventState.last, null);
+  }
   const { enqueuePending, drainNextPendingAction, pendingActions } =
     await server.ssrLoadModule("/src/lib/stores/pending.svelte.ts");
   const node = (id, parent_id, steering = null) => ({
@@ -108,7 +115,9 @@ try {
   edgeLabelCache.set("a|b", "cached");
   edgeLabelCache.set("root|c", "unchanged");
   const currentSnapshot = { ...snapshot, rev: 12, nodes: [...loomTree.nodes.values()] };
+  recordReflexEvents("b", [pulse]);
   applyTreeSnapshot(currentSnapshot, { reconcileEdgeLabels: true });
+  assert.deepEqual(reflexEventState.last, pulse, "same-tree refreshes preserve live reflexes");
   assert.equal(edgeLabelCache.get("a|b"), "cached", "same-tree refreshes preserve valid labels");
   applyTreeSnapshot({ ...currentSnapshot, rev: 13, nodes: currentSnapshot.nodes.map((n) =>
     n.id === "b" ? { ...n, applied_steering: "0.8 calm" } : n,
@@ -116,6 +125,7 @@ try {
   assert.equal(edgeLabelCache.has("a|b"), false, "refreshes invalidate changed steering");
   assert.equal(edgeLabelCache.get("root|c"), "unchanged");
   applyTreeSnapshot({ ...currentSnapshot, rev: 14, model_id: "another-model" }, { reconcileEdgeLabels: true });
+  assertReflexesCleared();
   assert.equal(edgeLabelCache.size, 0, "changing models invalidates all labels");
   genStatus.startedAt = 1;
   genStatus.tokensSoFar = 24;
@@ -203,7 +213,9 @@ try {
   assert.equal(loomUiState.siblingSort, "default");
   assert.equal(filterState.error, null);
   genStatus.active = true;
+  recordReflexEvents("b", [pulse]);
   clearChat();
+  assert.deepEqual(reflexEventState.last, pulse, "a queued clear waits for generation");
   let nextActionNode = null;
   enqueuePending({ label: "next message", text: null, awaitsGen: false, rebuild: null,
     apply: () => { nextActionNode = loomTree.active_node_id; } });
@@ -218,6 +230,7 @@ try {
   navigations[0].resolve();
   await drained;
   assert.equal(nextActionNode, "root", "a queued message starts from the cleared conversation");
+  assertReflexesCleared();
   assert.equal(chatLog.turns.some(turn => turn.role !== "system"), false);
   assert.equal(loomTree.nodes.size, snapshot.nodes.length, "clearing preserves existing branches");
   assert.equal(pendingActions.queue.length, 0);
@@ -251,6 +264,21 @@ try {
     assert.doesNotMatch(row("a"), /\bafter\b/);
     assert.equal(row("c"), "", "a sibling branch stays a branch");
   }
+  // A local restore may have the same root and node ids, even without a socket event.
+  const { sessionState } = await server.ssrLoadModule("/src/lib/stores/session.svelte.ts");
+  const { captureConversationSnapshot, restoreConversationSnapshot } =
+    await server.ssrLoadModule("/src/lib/conversationWorkspace.ts");
+  sessionState.info = { id: "default", model_id: "fixture" };
+  const saved = captureConversationSnapshot();
+  recordReflexEvents("a", [pulse]);
+  chatLog.turns.at(-1).reflexEvents = [pulse];
+  await restoreConversationSnapshot(saved);
+  assertReflexesCleared();
+  assert.equal(chatLog.turns.at(-1).reflexEvents, undefined);
+
+  recordReflexEvents("a", [pulse]);
+  applyTreeDelta({ rev: 31, removed: snapshot.nodes.map(n => n.id), added: freshTree.nodes, active_node_id: "fresh" });
+  assertReflexesCleared();
   console.log("Loom store invalidation, streaming, and search checks passed");
 } finally {
   await server.close();

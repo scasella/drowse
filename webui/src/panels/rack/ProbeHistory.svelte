@@ -33,7 +33,7 @@
       }
       const data = await service.divergence({ node_id: node, probe_name: probe });
       const turn = chatLog.turns.find(t => t.nodeId === node);
-      applyDivergenceReport(turn?.tokens ?? [], node, probe, data);
+      applyDivergenceReport(turn?.tokens ?? [], probe, data);
       if (data.scored_tokens > 0) setHighlightTarget(DIVERGENCE_TARGET);
       result = { node, name: probe, data };
     } catch (err) { message = userFacingError(err); }

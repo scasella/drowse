@@ -6,7 +6,7 @@
   import { userFacingError } from "../../lib/runtime/userFacingError";
   import { goto } from "../../lib/stores/rooms.svelte";
   import { adapterState, colorCollisions, promptLines, refreshAdapters } from "../../lib/stores/adapters.svelte";
-  import { chatLog } from "../../lib/stores/chat.svelte";
+  import { chatLog, genStatus } from "../../lib/stores/chat.svelte";
   import { setHighlightTarget } from "../../lib/stores/probes.svelte";
   import { COLLISION_TARGET } from "../../lib/tokens";
   import type { AdapterComparison, CollisionReport } from "../../lib/types";
@@ -18,6 +18,7 @@
   let right = $state("");
   let stack = $state(false);
   let busy = $state(false);
+  const disabled = $derived(busy || genStatus.active);
   let error = $state("");
   let comparison = $state<AdapterComparison>();
   let scan = $state<CollisionReport>();
@@ -54,14 +55,16 @@
   });
 
   function evaluate(action: "compare" | "scan" | RepairMode) {
-    if (!service || busy || !prompt) return;
+    if (!service || disabled || !prompt) return;
     const current = key;
     const pair = { adapter_old: reference || undefined, adapter_new: adapter };
     void run(async () => {
       if (resultKey !== current) { comparison = undefined; scan = undefined; }
       resultKey = current;
       if (action === "compare") {
-        comparison = await service.compare({ ...pair, prompt, seed: 0 });
+        const result = await service.compare({ ...pair, prompt, seed: 0 });
+        if (current !== key) return;
+        comparison = result;
         return;
       }
       const repair = action === "scan" ? {}
@@ -99,14 +102,14 @@
       {/if}
       {#if !embedded}
         <button class="dw-text" onclick={() => goto("artifacts", "adapters")}>Manage adapters</button>
-        <button class="dw-text" disabled={busy} onclick={() => run(refreshAdapters)}>Refresh</button>
+        <button class="dw-text" {disabled} onclick={() => run(refreshAdapters)}>Refresh</button>
       {/if}
     </div>
     {#if adapter}
       <textarea bind:value={prompt} aria-label="Raw probe text" placeholder="Enter a raw prompt or a passage to inspect" rows="3"></textarea>
       <div class="dw-row">
-        <button class="dw-button" disabled={!prompt || busy} onclick={() => evaluate("scan")}>Scan collisions</button>
-        <button class="dw-quiet" disabled={!prompt || busy} onclick={() => evaluate("compare")}>Compare completions</button>
+        <button class="dw-button" disabled={disabled || !prompt} onclick={() => evaluate("scan")}>Scan collisions</button>
+        <button class="dw-quiet" disabled={disabled || !prompt} onclick={() => evaluate("compare")}>Compare completions</button>
         {#if latest?.text}<button class="dw-text" onclick={() => prompt = latest?.text ?? ""}>Use latest turn</button>{/if}
       </div>
       {#if reference}
@@ -137,8 +140,8 @@
       <p class="meta">Darker tokens have higher KL. Underlines mark flips. {alignment}</p>
       <div class="dw-row">
         <span class="meta">{selected.length} selected</span>
-        <button class="dw-quiet" disabled={busy || !selected.length} onclick={() => evaluate("mask_positions")}>Preview mask</button>
-        <button class="dw-quiet" disabled={busy || !selected.length} onclick={() => evaluate("shift_centroid")}>Remove mean shift</button>
+        <button class="dw-quiet" disabled={disabled || !selected.length} onclick={() => evaluate("mask_positions")}>Preview mask</button>
+        <button class="dw-quiet" disabled={disabled || !selected.length} onclick={() => evaluate("shift_centroid")}>Remove mean shift</button>
       </div>
     {/if}
     {#if selectedAdapter}
@@ -148,7 +151,7 @@
           <button class="chip" aria-pressed={repairSites.includes(site)} disabled={busy}
             onclick={() => repairSites = repairSites.includes(site) ? repairSites.filter(s => s !== site) : [...repairSites, site]}>{site}</button>
         {/each}
-        <button class="dw-quiet" disabled={busy || !prompt || !repairSites.length} onclick={() => evaluate("site_filter")}>Preview site filter</button>
+        <button class="dw-quiet" disabled={disabled || !prompt || !repairSites.length} onclick={() => evaluate("site_filter")}>Preview site filter</button>
       </div>
       <details>
         <summary>Input nullspace repair</summary>
@@ -157,7 +160,7 @@
             <textarea bind:value={protectedPrompts} disabled={busy} rows="2" placeholder="One prompt per line"></textarea>
           </label>
           <label>Rank <input type="number" min="1" max="64" disabled={busy} bind:value={basisRank} /></label>
-          <button class="dw-quiet" disabled={busy || !prompt || !protectedPrompts.trim()
+          <button class="dw-quiet" disabled={disabled || !prompt || !protectedPrompts.trim()
             || !Number.isInteger(basisRank) || basisRank < 1 || basisRank > 64}
             onclick={() => evaluate("input_nullspace")}>Preview input nullspace</button>
         </div>

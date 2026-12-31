@@ -1,6 +1,7 @@
 <script lang="ts">
   import { runtimeClient } from "../lib/runtime/client";
   import { describeError } from "../lib/runtime/errors";
+  import { genStatus } from "../lib/stores/chat.svelte";
   import Select from "../lib/Select.svelte";
   import type { GeometryProbeInfo, NullArenaJSON } from "../lib/types";
 
@@ -20,7 +21,7 @@
   let tested = $state("");
 
   async function test() {
-    if (!runtimeClient.verify || busy || !ready) return;
+    if (!runtimeClient.verify || busy || genStatus.active || !ready) return;
     tested = inputs;
     busy = true;
     error = "";
@@ -52,7 +53,7 @@
     <input class="input" aria-label="Preferred answer" placeholder="First answer" bind:value={positive} disabled={busy} />
     <input class="input" aria-label="Contrast answer" placeholder="Second answer" bind:value={negative} disabled={busy} />
   </div>
-  <button type="button" class="dw-quiet" disabled={!ready || busy} onclick={test}>{busy ? "Testing…" : "Test vs. 99 randoms"}</button>
+  <button type="button" class="dw-quiet" disabled={!ready || busy || genStatus.active} onclick={test}>{busy ? "Testing…" : "Test vs. 99 randoms"}</button>
   {#if tested === inputs && result}
     <div role="status" class="verdict">
       <b>{result.verdict === "VERIFIED_CAUSAL" ? "Verified causal" : result.verdict === "BORDERLINE" ? "Borderline" : "Indistinguishable from null"}</b>

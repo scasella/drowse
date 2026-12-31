@@ -106,6 +106,121 @@ Chat mode renders the model's chat template as turns, with collapsible
 thinking, any role label a compatible template supports, and a cast that
 assigns steering to roles; raw mode is one buffer for base models.
 
+## Core user flows
+
+These end-to-end workflows cover the core features implemented in `scasella/drowse` (and, where noted, the hosted zero-server WebGPU edition at https://scasella.github.io/drowse.ai/app).
+
+### 1. Safe-Steering & Causal Falsification *(Phase 1 — Local & WebGPU)*
+
+**User intent:** *"I built a steering vector (e.g., `confident.uncertain` or `humorous.serious`), and I want to know how hard I can push it before the model breaks — and whether the effect is genuinely specific to my concept rather than random perturbation."*
+
+**Steps:**
+
+1. **Find the safe steering range (Stability Envelope):** Click **+ Steer** to add your fitted concept chip, open its chip editor, and click **Scan safe α** (sweeps `0` to `1` in `0.1` steps on two default prompts, coloring the slider track with safe, caution, and collapse zones; for custom prompts or ranges use `drowse experiment envelope`).
+2. **Read the boundaries:** Drowse tracks KL drift, trigram repetition, and baseline-relative entropy (`entropy_floor=0.5`, `entropy_floor_ratio=0.4`) so confident low-entropy answers aren't misflagged as collapse. Pick a safe `α` below the collapse cliff.
+3. **Prove it beats noise (99-Null Arena):** Click the fitted probe in the Workbench Inspector to open its drawer, find **Behavioral test**, set **Steering scale (α)** (default `0.25`), enter a prompt plus first/contrast answers, and click **Test vs. 99 randoms** (or run `drowse experiment null-test`). Each null matches the target's Mahalanobis norm on the neutral span (`K = 99`, smallest one-sided `p = 0.01`).
+4. **Rule out prompt/order bias (CLI/API):** For high-stakes claims, run `drowse experiment counterbalanced --protocol crossed_s4` or `multi_foil` to verify the effect holds across flipped orderings and distractors (`Δ_specific`).
+
+**Practical outcome:** A calibrated safe coefficient (`α`) and statistical evidence that your steering direction causes a real, specific behavioral shift.
+
+### 2. 7-Point Model X-Ray & Tamper-Evident Witness Bundles *(Phase 2 — Local & WebGPU)*
+
+**User intent:** *"I just downloaded a quantized or fine-tuned checkpoint and want a fast health check — plus a tamper-proof receipt a colleague (or auditor) can verify offline and re-run on their own GPU."*
+
+**Steps:**
+
+1. **Run the scan:** Open **Model → Witness** (local `drowse serve`) or **Model → Runtime** (`scasella.github.io/drowse.ai`), then click **Run 7-Point Model X-Ray** (local also offers **Seal current thread**).
+2. **Inspect the 7 cards:** Review plain-English summaries and expandable raw **Measurements** JSON for unembedding outliers, BOS/EOS bleed, favorite-choice collapse, recall/revision tracking, confidence vs. probe agreement, steering stability, and cached/batched decode parity.
+3. **Seal & share:** Click **Seal & Download (.zip)** (local) or **Download Witness Bundle JSON** (WebGPU). Share the displayed **SHA-256** digest separately alongside the bundle.
+4. **Verify offline (zero model load):** Drop any `.drowse-witness.zip` or `.json` (local) or `.json` (WebGPU) into **Zero-DL Offline Witness Verifier** (local also offers **Verify Sealed** on the current run). The browser checks file hashes, split-lockbox leakage, metric recomputation, and claim predicates immediately without loading a model.
+5. **Reproduce live:** Click **Re-run on my GPU** on a freshly sealed run or uploaded bundle to re-execute statelessly against the loaded model and confirm exact token match rate and max logprob/logit drift.
+
+**Practical outcome:** A quick model-health report and a cryptographically verifiable, replayable research artifact.
+
+### 3. Adapter Lab, Nullspace Leakage & Lens Collision Shading *(Phase 3 — Local PyTorch & MLX)*
+
+**User intent:** *"I fine-tuned a LoRA (or want to stack two LoRAs), and I want to see which layers it actually changed, whether it leaks into protected capabilities, which exact tokens break, and which repair fixes them without retraining."*
+
+**Steps:**
+
+1. **Hot-mount without reloading:** Open **Artifacts → Adapters**, enter the server path to a PEFT directory or MLX `.safetensors` LoRA, and click **Load LoRA**. Adjust scale, layers, or sites live.
+2. **Inspect `ΔW` anatomy:** Click **Audit weights** to view exact QR-SVD Frobenius norms, effective ranks, layer-band energy, and pairwise LoRA cosines.
+3. **Measure Nullspace leakage *(PyTorch)*:** Under **Nullspace leakage**, enter protected prompts (one per line) and held-out test prompts, choose a basis rank, and click **Measure leakage**. Inspect `Output KL`, `Cascade amplification`, and per-site `ε_basis`, `ε_sample`, and `ε_functional`.
+4. **Pinpoint & repair token collisions:** Under **Artifacts → Adapters → Token collision** (or **Workbench → Compare base vs. LoRA**), paste a prompt (or click **Use latest turn**) and click **Scan collisions** to find high-KL or top-1-flipping tokens. Preview all four non-destructive repairs in one click — **Preview mask**, **Remove mean shift** *(PyTorch)*, **Preview site filter**, and **Preview input nullspace** — comparing KL after repair (`after_kl`), rescued vs. regressed tokens, and retention delta.
+5. **Inspect inside the model's layers:** Switch to the **Lens** room and click **Scan reply collisions** to shade the conversation strip by per-token KL (`KL · JS · Δp` tooltips), then click any colliding token to inspect its layer-by-layer S/R lens behavior.
+
+**Practical outcome:** Isolate the exact layer, site, and token causing LoRA interference and preview a surgical fix before retraining.
+
+### 4. Memory & State Surgery *(Phase 4 — Local PyTorch & MLX)*
+
+**User intent:** *"My model remembers the wrong entity or behaves differently when KV caching is on. I want to verify prefix-cache purity and causally test whether a fact lives in Attention Keys, Values, or DeltaNet recurrence."*
+
+**Steps:**
+
+1. **Check cache provenance & parity:** Open the **Memory** room. Inspect the active `CacheLineageKey` (SHA-256 of weights, adapters, steering, and KV policy), enter a prefix + suffix, and click **Cold replay parity** to verify cached logits match a cold forward pass (`max |Δ logit|`).
+2. **Run a causal state transplant:** Under **K vs V & KV × recurrence**, enter a **Donor** prompt (e.g., `"The capital of France is"`) and a **Recipient** prompt (e.g., `"The capital of Canada is"`), or pick existing turns.
+3. **Choose the surgical target:** Select **Keys and values** (`full_KV`, default), **Keys · pre-RoPE**, or **Values** (all three work on PyTorch and MLX), or **DeltaNet · recurrent** / **DeltaNet · convolution** / **2 × 2 · KV × recurrence** (PyTorch hybrid models). Optionally restrict layers, KV heads, or token spans.
+4. **Run the transplant:** Click **Run transplant** and read the arm table (`Margin`, `Δ margin`, `K MSE`, `Projected MSE`, `Recovery`, and greedy continuation) to see which component causally transferred the donor's memory.
+5. *(Experimental prototype)* **Register working memory *(PyTorch)*:** Attach a 16- or 32-slot `RegisterSidecar` to inspect live register writes and export `.safetensors` state banks. *(Readback is zero-initialized and leaves logits unchanged until trained weights exist.)*
+
+**Practical outcome:** Direct causal evidence of where a fact lives inside the model's state, plus verified prefix-cache determinism.
+
+### 5. Two-Tier Drowse Compiler *(Phase 5A — Local & WebGPU)*
+
+**User intent:** *"I have an internal geometry probe that flags a pattern (like risky code or coding-agent failure modes), and I want to see if I can distill it into a zero-dependency Python/JavaScript guard that runs in milliseconds without a GPU."*
+
+**Steps:**
+
+1. **Configure the distillation:** Open **Artifacts → Compile**, pick a fitted **Geometry probe**, choose a **Domain** (`auto`, `code`, `trace`, or `prose`), and pick a **Layer band** (`all`, `middle`, or `late`).
+2. **Supply representative texts:** Paste your corpus (one document per line, or a JSON array for multiline snippets; optional binary labels are supported in the WebGPU UI and via the local CLI/API), then click **Compile**.
+3. **Check the teacher-agreement gate:** Drowse evaluates held-out teacher agreement (`R²`, Spearman correlation, and median-split AUROC).
+   - If Tier 1 clears the fidelity gate, download the generated standalone **`scanner.py`** and **`scanner.mjs`** (zero dependencies, parity-verified).
+   - If the concept is genuinely semantic and cannot be captured by lexical/structural features, the gate flags **`tier1_saturated`** instead of handing you a deceptive proxy, indicating you need **Tier 2** (activation-backed probing).
+
+**Practical outcome:** Either a drop-in microsecond CPU guard script (`scanner.py` / `scanner.mjs`) or an honest falsification proving full activation probing is needed.
+
+### 6. Live Epistemic Reflexes & Confabulation Divergence *(Phase 5B — Local; Divergence/Backfill also in WebGPU)*
+
+**User intent:** *"While chatting with a model, I want it to automatically catch repetition loops or pause when its internal confidence probe drops — and highlight the exact phrases where it sounded confident while its internal probe doubted it."*
+
+**Steps:**
+
+1. **Attach a confidence/truthfulness probe:** Ensure a geometry probe (e.g., `confident.uncertain`) is active in the Workbench **Probes** rack.
+2. **Enable live decode reflexes:** In **Workbench → Inspector → Reflexes**:
+   - Turn on **Anti-collapse** (**Stop on collapse** or **Temperature pulse** on trigram repetition loops; **Entropy floor** defaults to `0.0` so confident prose isn't falsely interrupted).
+   - Turn on **Verify pause**, select your **Geometry probe**, and pick either **Probe score < threshold** or **Divergence gap > threshold**.
+3. **Chat normally:** Send a prompt. If a reflex triggers mid-reply, generation pulses temperature or halts immediately (`paused by reflex` badge and status readout), letting you inspect the triggering token and fork from it.
+4. **Highlight confident-but-doubting spans:** On the probe card, click **Backfill thread** (if attached mid-conversation) and then **Confabulation Divergence**. Chat switches to **Confabulation divergence** coloring, marking high-confidence / low-probe doubt spans with wavy underlines and hover tooltips (`Confabulation divergence · p · z`). *(Calibrate alongside raw token entropy/perplexity.)*
+5. *(Python automation)* For automatic multi-branch recovery on doubt, run `generate_with_reflex(..., reflexes=[ReflexSpec("branch_on_doubt", ...)])` in Python to fork `k` distinct replacement tokens and compare probe scores across Loom siblings.
+
+**Practical outcome:** Real-time generation guardrails and token-level visual flagging of suspiciously overconfident spans.
+
+### 7. Cross-Model Platonic Bridge & Circuit Transfer *(Phase 6 — Local & WebGPU)*
+
+**User intent:** *"I spent time extracting a clean concept probe (or identifying a small circuit of heads/neurons) on Model A, and I want to test whether the exact same representation transfers to a completely different architecture (Model B) without re-engineering it from scratch."*
+
+**Steps:**
+
+1. **Export an anchored `.drowse` v2 pack:** On Model A, export your fitted manifold with anchors (`drowse pack export archive ... --with-anchors`, or from **Artifacts → Packs**). The archive bundles anchor prompts, source readings, and `K = 24` matched random-direction controls.
+2. **Transfer onto Model B:** Load Model B, open **Artifacts → Packs → Transport to current model**, select the `.drowse` v2 pack, and run the transfer.
+3. **Check the null-gated verdict:** Inspect the held-out **Cross-Substrate Reality Score** tested against both prompt-permutation nulls and `K = 24` random source directions (`UNIVERSAL_CONCEPT`, `PARTIAL_TRANSFER`, or `MODEL_SPECIFIC_QUIRK`). On local `drowse`, check **Save transferred variant and install pack if missing** before running (or pass `--save` in CLI) to install the `:from-` variant for live probing/steering on Model B *(WebGPU reports scores without installing variants)*.
+4. **Transfer a mechanistic circuit:** In **Units → Export / Transfer circuit**, export a signature of Q heads or gated OV neurons from Model A, load it on Model B with held-out contrast pairs, and test whether the aligned depth-band circuit beats `49` random matched circuits under joint mean ablation.
+
+**Practical outcome:** A statistically vetted way to port probes and circuits across model families while rejecting coincidental correlations.
+
+### 8. Apple Silicon MLX, Remote Proxy & Zero-Server WebGPU *(Phase 7)*
+
+**User intent:** *"I want to run larger 4-bit quantized models natively on my Mac's Metal GPU (or connect my local UI to a remote GPU server), or share an interactive zero-install demo in the browser."*
+
+**Steps:**
+
+1. **Native Apple Silicon Metal (`MLXBackend`):** Launch `drowse serve mlx-community/Qwen3-4B-4bit --backend mlx -p none` (use **default `bf16` KV** for interactive decode at ≥4K; `--kv-policy gt-kv-4bit` is an experimental storage policy that shrinks stored KV ~3.7–4.2× but unpacks dense K/V per decode step and slows 4K decode 26×). Check **Model → Health** for unified RAM, system swap delta, and the startup RoPE check.
+2. **Remote GPU dashboard:** Run `drowse serve --remote https://your-deployment.modal.run` (with `DROWSE_REMOTE_API_KEY` set) to drive a remote GPU backend from the local loopback WebUI without exposing your credential to the browser.
+3. **Zero-server WebGPU edition:** Open `https://scasella.github.io/drowse.ai/app` in a WebGPU browser to load a compact model locally on-device and run Steering, Causal Verification (Phase 1), 7-Point X-Ray + Offline Verifier + **Re-run on my GPU** (Phase 2), Drowse Compiler & Confabulation Divergence (Phase 5), and Platonic Transfer (Phase 6) with no backend server.
+4. *(Experimental standalone helper)* **Domain readout:** Under **Model → Health → Domain readout** (or `/drowse/v1/substrates/*`), project arbitrary transported vectors against custom spectral, pathway, or vocabulary dictionaries (standalone helper, not yet integrated into `LensRoom` or `crates/drowse-core`).
+
+**Practical outcome:** Flexible deployment across Apple Silicon Metal, PyTorch/CUDA, remote GPU proxies, or zero-server browser WebGPU.
+
 ## Concepts, subspaces, and manifolds
 
 In Drowse, you extract concepts as **manifolds** or **subspaces**.

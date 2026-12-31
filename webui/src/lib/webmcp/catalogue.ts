@@ -38,7 +38,7 @@ export const INTERFACE_CATALOGUE = {
 } satisfies Record<DrawerName, CoverageEntry>;
 
 export const INTERFACE_FAMILIES: Record<string, CoverageEntry> = {
-  memory: exposed("drowse_memory_status", "drowse_memory_parity", "drowse_memory_transplant", "drowse_memory_attach", "drowse_memory_reset", "drowse_memory_export"),
+  memory: exposed("drowse_memory_status", "drowse_memory_parity", "drowse_memory_transplant", "drowse_memory_attach", "drowse_memory_load_state", "drowse_memory_detach", "drowse_memory_reset", "drowse_memory_export"),
   platonic: exposed("drowse_export_anchors", "drowse_platonic_transfer", "drowse_export_circuit", "drowse_transfer_circuit"),
   compiler: exposed("drowse_compile_probe", "drowse_backfill_probe", "drowse_probe_divergence"),
   adapters: exposed("drowse_adapter_list", "drowse_adapter_load", "drowse_adapter_update", "drowse_adapter_unload", "drowse_adapter_audit", "drowse_adapter_compare", "drowse_adapter_collide", "drowse_adapter_leakage"),
@@ -115,6 +115,7 @@ export const RUNTIME_SERVICE_CATALOGUE = {
   memory: {
     status: exposed("drowse_memory_status"), parity: exposed("drowse_memory_parity"),
     transplant: exposed("drowse_memory_transplant"), attach: exposed("drowse_memory_attach"),
+    load_state: exposed("drowse_memory_load_state"), detach: exposed("drowse_memory_detach"),
     reset: exposed("drowse_memory_reset"), export: exposed("drowse_memory_export"),
   },
   platonic: {

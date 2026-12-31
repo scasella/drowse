@@ -12,10 +12,12 @@ from drowse import SamplingConfig
 from drowse.generation.prefix_cache import PrefixCache, PrefixCacheEntry
 from drowse.memory.lineage import rope_batch_row_canary, verify_cold_replay_parity
 from tests.adapters.conftest import write_adapter
+from tests.memory.test_register_sidecar import trained_checkpoint
 from tests.support.sessions import register_vectors
 
 
-def test_sidecar_transitions_invalidate_previous_lineage(tiny_session: Any, tmp_path: Path) -> None:
+@pytest.mark.parametrize("trained", [False, True])
+def test_sidecar_transitions_invalidate_previous_lineage(tiny_session: Any, tmp_path: Path, trained: bool) -> None:
     session = tiny_session
     ids = torch.tensor([[5, 6, 7]])
     path = tmp_path / "turn.safetensors"
@@ -32,14 +34,15 @@ def test_sidecar_transitions_invalidate_previous_lineage(tiny_session: Any, tmp_
 
     original = session.cache_lineage()
     with changes_lineage():
-        bank = session.attach_sidecar()
+        bank = session.attach_sidecar(checkpoint_bytes=trained_checkpoint() if trained else None)
     empty = session.cache_lineage()
     with changes_lineage():
         session.generate("hello", stateless=True, sampling=SamplingConfig(max_tokens=2))
     saved = session.cache_lineage()
     assert saved.sidecar_digest == bank.telemetry()["sha256"]
     bank.save_state(path)
-    session.generate("world", stateless=True, sampling=SamplingConfig(max_tokens=2))
+    with changes_lineage():
+        session.generate("world", stateless=True, sampling=SamplingConfig(max_tokens=2))
     with changes_lineage():
         bank.load_state(path)
     assert session.cache_lineage() == saved
@@ -49,6 +52,18 @@ def test_sidecar_transitions_invalidate_previous_lineage(tiny_session: Any, tmp_
     with changes_lineage():
         session.detach_sidecar()
     assert session.cache_lineage() == original
+
+
+def test_distinct_checkpoints_bind_empty_memory(tiny_session: Any) -> None:
+    s = tiny_session
+    a = s.attach_sidecar(checkpoint_bytes=trained_checkpoint(1))
+    first = s.cache_lineage()
+    b = s.attach_sidecar(checkpoint_bytes=trained_checkpoint(2))
+    second = s.cache_lineage()
+    assert torch.equal(a.M, b.M) and torch.equal(a.h_alu, b.h_alu) and not b.n_chunks.any()
+    assert first.sidecar_digest != second.sidecar_digest and first.digest() != second.digest()
+    s.attach_sidecar(a)
+    assert s.cache_lineage() == first
 
 
 def test_opaque_static_cache_restores_linear_states() -> None:

@@ -99,7 +99,7 @@ token in the other.
 | **Lens** | Each layer at the token through both lenses (what the S lens reads, what the R lens says, weighted by depth), steered or not, with lens probes and optional per-token LoRA collision shading |
 | **Probes** | The linear probes and vectors (the value at the token, the trace over the conversation), then the manifolds (where the token sits in the fitted geometry), then SAE features |
 | **Artifacts** | Where everything is prepared: the neuron-lens unit catalog, the lenses (fetched or fitted, both families at both sites), probes (built, installed, combined), templates, roles and SAEs |
-| **Memory** | Inspect prefix lineage, check logit parity against a cold replay, transplant KV and DeltaNet state, or attach and export the PyTorch register sidecar's working memory (zero-initialized readback leaves logits unchanged until trained) |
+| **Memory** | Inspect prefix lineage, check logit parity against a cold replay, transplant KV and DeltaNet state, or attach a PyTorch register prototype or trained RegisterLoRA checkpoint and transfer its state |
 | **Model** | The model's layers, neurons and heads, device and versions, what is prepared for it, health, API access, 7-point Model X-Ray, zero-DL offline Witness verification and live GPU bundle replay |
 
 Chat mode renders the model's chat template as turns, with collapsible
@@ -1163,10 +1163,12 @@ The default port is 8000. Use `-P` on a command to select another port.
 drowse memory parity "The capital of France" " is"
 drowse memory transplant "Paris is" "Tokyo is" --component pre_rope_K --layers 0 --kv-heads 0
 drowse memory sidecar attach --slots 16
+drowse memory sidecar attach --checkpoint trained.safetensors
 drowse memory sidecar status
 drowse memory sidecar save state.safetensors
 drowse memory sidecar reset
 drowse memory sidecar load state.safetensors
+drowse memory sidecar detach
 ```
 
 In Python, `verify_cold_replay_parity(session, prefix, suffix, steering=...)`
@@ -1208,14 +1210,26 @@ baseline error is zero. The margin compares the donor's preferred next token
 with the highest-scoring distinct recipient alternative. Continuation logit
 differences compare greedy paths up to their common length.
 
-`session.attach_sidecar(n_slots=16)` enables eager, sequential generation.
-Each forward reads the previous bank and updates it from the final norm.
-KV is discarded between calls. The zero-initialized readback leaves logits
-unchanged until trained. State is shared by all generations on that session,
-including stateless calls. Reset it between independent conversations or call
-`session.detach_sidecar()`. The 16.04 or 32.04 KiB footprint counts the two
-banks only. `save_state` and `load_state` transfer those banks, so use the
-same model and sidecar weights on the receiving end.
+`session.attach_sidecar(n_slots=16)` creates an untrained prototype with
+zero readback. Each forward updates it from the final norm. For trained
+RegisterLoRA v4/v4.1 weights, use
+`bank = session.attach_sidecar(checkpoint_path="trained.safetensors")`.
+The prompt reads the previous state, then updates the associative memory
+and scalar registers once. Decode reuses the same query. To ingest a chunk
+without generating, call `bank.ingest_tokens(session.model, input_ids)`.
+
+Both modes use eager, sequential PyTorch generation. State is shared by all
+calls on the session, including stateless calls. Save it before detaching.
+`bank.reset()` clears memory and keeps the weights. `bank.save_state(path)`
+and `bank.load_state(path)` transfer only state (16,428 bytes before headers
+for the default trained configuration). Drowse checks the model and checkpoint
+on restore. Portable SDK states lack these bindings, so select the matching
+checkpoint before importing them.
+
+The CLI uploads local files. The dashboard also accepts server paths.
+Set `DROWSE_SIDECAR_ROOT` to confine them to a directory. It defaults to
+`DROWSE_ADAPTER_ROOT` if configured. Otherwise any server-readable file can
+be selected.
 
 ### Compile a probe and monitor a conversation
 

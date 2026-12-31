@@ -10,7 +10,8 @@ keeps active adapters, isolates the prefix slot and restores it on exit.
 |---|---|
 | `__init__.py` | facade, `__getattr__` for `StateTransplantSpec` and `run_state_transplant` to break the generation import cycle |
 | `lineage.py` | `CacheLineageKey`, `token_ids`, `rope_batch_row_canary`, `verify_cold_replay_parity` |
-| `register_sidecar.py` | `sidecar_final_norm`, `RegisterState`, `RegisterSidecar`, `RegisterTelemetry` |
+| `register_sidecar.py` | `RegisterState`, `RegisterSidecar`, `RegisterTelemetry`, scoped hooks and state handoff |
+| `register_v41.py` | float32 RegisterLoRA inference, `SymState`, model and checkpoint validation, path confinement |
 | `transplant.py` | `Component`, `StateTransplantSpec`, `run_state_transplant`, `TransplantArm`, `TransplantResult` |
 
 ## Lineage and rollback
@@ -44,25 +45,30 @@ specific to the split, precision, cache policy and intervention tested.
 
 ## Register sidecar
 
-An **untrained deterministic prototype** (seed 0 under a forked RNG).
-`readback` starts at zero, so attachment initially leaves the residual
-unchanged even as telemetry moves. No learned recall is demonstrated.
-The eager final-normalization hook reads the previous banks for every
-position, then ingests the original output averaged over batch and time.
-Softmax addresses interpolate slots toward a projected value. Nonnegative
-gates overwrite scalar registers with tanh values.
+`session.attach_sidecar()` creates a deterministic untrained prototype (seed
+0 under a forked RNG). Zero readback initially preserves logits. Each eager
+forward reads the previous banks, then writes the original final norm pooled
+over batch and time. Defaults are 16 × 256 slots and 10 scalar registers.
+Safetensors v1 binds `slots` and `registers` to the model fingerprint.
 
-Defaults are 16 × 256 slots (fp32 or bf16) and 10 fp32 registers. Attachment
-checks model fingerprint and width and clears the prefix. Sidecar generation
-bypasses compile, StaticCache, PrefixCache reuse and `FastBatchPath`. Keep
-the hook scoped to generation. `transaction` restores slots, registers and
-gate activity on abort or cancellation. `verification_scope()` suspends it.
+Pass `checkpoint_path` or `checkpoint_bytes` for RegisterLoRA v4/v4.1.
+The float32 adapter runs locally with no SDK dependency. Validate the exact
+weights, decoder width, input norms, tap, readbacks and backbone. The first
+forward queries the prior state at the tap. Each readback transforms the
+query and adds a gated residual. After final normalization, ingest the
+prompt once. Decode reuses the original query. `ingest_tokens` stops before
+the tap block for a write without readback. Only batch size one is supported.
 
-Safetensors v1 persists only `slots` and `registers`. Check `__metadata__`
-(`format_version="1"`, `model_fingerprint`, `sha256`), shapes, dtypes and
-finiteness before copying either. The digest binds headers and bytes of both
-banks. Import clears activity and leaves weights untouched. HTTP attach
-accepts 16 or 32 slots and optional `safetensors_base64`.
+The default `SymState` is 16,428 bytes. Its v2 digest covers the model,
+checkpoint identity (weights and effective settings), `M`, `h_alu` and
+`n_chunks`. Validate shape, dtype and finiteness before copying. Require all
+four Drowse binding fields if any are present. Portable SDK states without
+bindings must carry the `register_lora_v4_sym_cache` format. Import clears
+activity. Reset preserves weights.
+
+Both modes bypass compile, StaticCache, PrefixCache reuse and FastBatchPath.
+Keep hooks local to generation. Restore all banks and activity on exception
+or cancellation. `verification_scope()` suspends the sidecar.
 
 ## State transplant
 
@@ -114,8 +120,8 @@ Refuse ambiguous layouts. `MemorySurgeryError` (`drowse/errors.py`, 422)
 covers incompatible inputs, model, cache and register state.
 
 `server/memory_routes.py` registers GET `status` and POST `parity`,
-`transplant`, `sidecar/attach`, `sidecar/reset`, `sidecar/export` under
+`transplant` and `sidecar/{attach,import,reset,export,detach}` under
 `/drowse/v1/memory/`. `drowse memory parity`, `drowse memory transplant`
 (`--post-write` sets the flag false) and `drowse memory sidecar
-{status,attach,save,load,reset}` call the local server. `tests/memory/`
+{status,attach,save,load,reset,detach}` call the local server. `tests/memory/`
 covers lineage and rollback, sidecar, transplant including MLX and routes.

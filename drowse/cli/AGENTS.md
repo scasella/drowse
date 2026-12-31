@@ -337,8 +337,11 @@ path. `collide` scans texts or previews a repair with `--mode`.
 
 All verbs use `LIVE`. `parity` compares cold and cached suffix logits.
 `transplant` selects donor and recipient, component, layers, KV heads and
-span. `sidecar status|attach|reset` controls the register bank.
+span. `sidecar status|attach|reset|detach` controls the register bank.
+`attach --checkpoint PATH` uploads a trained RegisterLoRA checkpoint.
 `sidecar save|load PATH` transfers safetensors with file IO on the client.
+Load attaches a checkpoint or prototype and imports trained state into an
+already attached checkpoint.
 
 ## Not in the CLI
 

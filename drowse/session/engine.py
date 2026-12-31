@@ -513,7 +513,9 @@ class GenerationEngine:
             if self.sidecar is None:
                 yield txn
             else:
-                with self.sidecar.transaction(self.state.is_stop_requested):
+                with self.sidecar.transaction(
+                    lambda: self.state.finish_reason == "cancelled" or self.state.is_stop_requested()
+                ):
                     yield txn
         except BaseException:
             txn.failed = True
@@ -1187,7 +1189,7 @@ class GenerationEngine:
                         exc,
                     )
                     use_static_cache = False
-            with self.sidecar.attached(gen_model) if self.sidecar is not None else nullcontext():
+            with self.sidecar.attached(gen_model, single_turn=True) if self.sidecar is not None else nullcontext():
                 generated_ids = generate_steered(
                     gen_model, session.tokenizer, decode_ids,
                     gen_config, self.state, thinking=use_thinking,

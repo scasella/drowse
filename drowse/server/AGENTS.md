@@ -239,7 +239,13 @@ unless marked otherwise.
 - `GET /adapters`, `/adapters/load`, `PATCH` or `DELETE /adapters/{name}`
   manage mounts. `/adapters/{audit,compare,collide,leakage}` inspects them.
 - `GET /memory/status`, `/memory/{parity,transplant}` and
-  `/memory/sidecar/{attach,reset,export}` inspect or change memory.
+  `/memory/sidecar/{attach,import,reset,export,detach}` inspect or change memory.
+  Attach a prototype or supply one RegisterLoRA checkpoint via
+  `checkpoint_base64` or `checkpoint_path`. Resolve server paths including
+  symlinks under `DROWSE_SIDECAR_ROOT`, falling back to `DROWSE_ADAPTER_ROOT`.
+  With neither set, any server-readable file is eligible. Attach validates
+  optional `safetensors_base64` before replacing the bank. Import restores
+  state into the attached bank. Audit tickets cannot access these routes.
 - `/compile/distill` returns the report and scanner sources.
   `/probes/{name:path}/backfill` replays a path. `/reflex/divergence` reads a node.
 - `/platonic/export-anchors` returns a base64 archive. `/platonic/transfer`

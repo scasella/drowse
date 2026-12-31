@@ -1,10 +1,15 @@
 import base64
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import torch
 
 from drowse import SamplingConfig
 from drowse.cli.main import parse_args
+from drowse.cli.verbs import memory
+from tests.memory.test_register_sidecar import portable_state, trained_checkpoint
 
 
 def test_memory_routes(tiny_session: Any, app_client: Any) -> None:
@@ -58,7 +63,7 @@ def test_valid_audit_ticket_is_denied_memory_access(tiny_session: Any, app_clien
     assert client.post(witness + "verify", json={}).status_code == 200
     root = "/drowse/v1/memory/"
     assert client.get(root + "status").status_code == 403
-    for endpoint in ("parity", "transplant", "sidecar/attach", "sidecar/reset", "sidecar/export"):
+    for endpoint in ("parity", "transplant", "sidecar/attach", "sidecar/import", "sidecar/detach", "sidecar/reset", "sidecar/export"):
         assert client.post(root + endpoint, json={}).status_code == 403
     assert tiny_session.sidecar is None
 
@@ -66,3 +71,95 @@ def test_valid_audit_ticket_is_denied_memory_access(tiny_session: Any, app_clien
 def test_memory_cli() -> None:
     assert parse_args(["memory", "sidecar", "load", "demo.safetensors"]).path == "demo.safetensors"
     assert parse_args(["memory", "transplant", "a", "b", "--kv-heads", "0", "2"]).kv_heads == [0, 2]
+
+
+def test_checkpoint_attach_import_detach(tiny_session: Any, app_client: Any, tmp_path: Path,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    client = app_client(tiny_session)
+    root = "/drowse/v1/memory/sidecar/"
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    checkpoint = allowed / "trained.safetensors"
+    data = trained_checkpoint()
+    checkpoint.write_bytes(data)
+    outside = tmp_path / "outside.safetensors"
+    outside.write_bytes(data)
+    link = allowed / "link.safetensors"
+    link.symlink_to(outside)
+    monkeypatch.setenv("DROWSE_SIDECAR_ROOT", str(allowed))
+    monkeypatch.setenv("DROWSE_ADAPTER_ROOT", str(tmp_path))
+
+    def post(action: str, **body: str) -> Any:
+        return client.post(root + action, json=body)
+
+    def encode(payload: bytes) -> str:
+        return base64.b64encode(payload).decode()
+
+    assert post("import", safetensors_base64="AQID").status_code == 422
+    for path in (link, outside, allowed, allowed / "missing"):
+        assert post("attach", checkpoint_path=str(path)).status_code == 422
+    assert post("attach", checkpoint_path=str(checkpoint), checkpoint_base64=encode(data)).status_code == 422
+    assert post("attach", checkpoint_base64="bad!").status_code == 422
+    response = post("attach", checkpoint_path=str(checkpoint))
+    assert response.status_code == 200, response.text
+    empty = response.json()["sidecar"]
+    assert empty["mode"] == "v41" and empty["state_bytes"] == 16428
+    tiny_session.sidecar.ingest_tokens(tiny_session.model, torch.tensor([[1, 2, 3]]))
+    exported = post("export").json()
+    payload = base64.b64decode(exported["safetensors_base64"])
+    tampered = bytearray(payload)
+    tampered[-1] ^= 1
+    assert post("detach").json()["sidecar"] is None
+    assert post("attach", checkpoint_base64=encode(data)).json()["sidecar"] == empty
+    for state in (payload, portable_state(payload)):
+        assert post("reset").json()["sidecar"] == empty
+        restored = post("import", safetensors_base64=encode(state)).json()["sidecar"]
+        assert restored["sha256"] == exported["sha256"] and restored["n_chunks"] == 1
+    previous = tiny_session.sidecar
+    assert post("import", safetensors_base64=encode(bytes(tampered))).status_code == 422
+    assert post("attach", checkpoint_base64=encode(trained_checkpoint(5)),
+                safetensors_base64=encode(payload)).status_code == 422
+    assert tiny_session.sidecar is previous and previous.telemetry() == restored
+    assert post("attach", checkpoint_base64=encode(data), safetensors_base64=encode(payload)).json()["sidecar"] == restored
+    monkeypatch.delenv("DROWSE_SIDECAR_ROOT")
+    monkeypatch.setenv("DROWSE_ADAPTER_ROOT", str(allowed))
+    assert post("attach", checkpoint_path=str(link)).status_code == 422
+    monkeypatch.setenv("DROWSE_ADAPTER_ROOT", str(checkpoint))
+    assert post("attach", checkpoint_path=str(checkpoint)).status_code == 422
+
+
+def test_sidecar_http_refuses_mlx(tiny_session: Any, app_client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = app_client(tiny_session)
+    monkeypatch.setattr(tiny_session, "_forward_model", lambda: SimpleNamespace(backend="mlx", config=tiny_session.model.config))
+    for body in ({}, {"checkpoint_base64": base64.b64encode(trained_checkpoint()).decode()}):
+        response = client.post("/drowse/v1/memory/sidecar/attach", json=body)
+        assert response.status_code == 422 and "PyTorch" in response.json()["detail"]
+    assert tiny_session.sidecar is None
+
+
+def test_sidecar_cli_dispatch(tiny_session: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "local.safetensors"
+    calls = []
+
+    def request(port: int, method: str, url: str, body: dict[str, Any]) -> dict[str, Any]:
+        calls.append((method, url, body))
+        return {}
+
+    monkeypatch.setattr(memory, "local_request", request)
+    checkpoint = trained_checkpoint()
+    state = tiny_session.attach_sidecar(checkpoint_bytes=checkpoint).export_state()
+    prototype = tiny_session.attach_sidecar(n_slots=32).export_state()
+    for args, data, route, field in (
+        (["attach", "--checkpoint"], checkpoint, "attach", "checkpoint_base64"),
+        (["load"], checkpoint, "attach", "checkpoint_base64"),
+        (["load"], state, "import", "safetensors_base64"),
+        (["load"], prototype, "attach", "safetensors_base64"),
+    ):
+        path.write_bytes(data)
+        memory.run(parse_args(["memory", "sidecar", *args, str(path)]))
+        expected: dict[str, Any] = {field: base64.b64encode(data).decode()}
+        if data == prototype:
+            expected["n_slots"] = 32
+        assert calls[-1] == ("POST", "/drowse/v1/memory/sidecar/" + route, expected)
+    memory.run(parse_args(["memory", "sidecar", "detach"]))
+    assert calls[-1] == ("POST", "/drowse/v1/memory/sidecar/detach", {})

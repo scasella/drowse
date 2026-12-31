@@ -316,6 +316,8 @@ export const apiMemory: import("./runtime/contracts").RuntimeMemoryService = {
   parity: body => request(MEMORY + "/parity", jsonBody(body)),
   transplant: body => request(MEMORY + "/transplant", jsonBody(body)),
   attach: body => request(MEMORY + "/sidecar/attach", jsonBody(body)),
+  load_state: body => request(MEMORY + "/sidecar/import", jsonBody(body)),
+  detach: () => request(MEMORY + "/sidecar/detach", jsonBody({})),
   reset: () => request(MEMORY + "/sidecar/reset", jsonBody({})),
   export: () => request(MEMORY + "/sidecar/export", jsonBody({})),
 };

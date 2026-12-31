@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import os
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, FastAPI
@@ -12,6 +14,7 @@ from typing_extensions import TypedDict
 from drowse.errors import MemorySurgeryError
 from drowse.memory.lineage import ReplayParity, RopeCheck, verify_cold_replay_parity
 from drowse.memory.register_sidecar import RegisterSidecar, RegisterTelemetry
+from drowse.memory.register_v41 import resolve_checkpoint_path
 from drowse.memory.transplant import Component, StateTransplantSpec, TransplantResult, run_state_transplant
 from drowse.server.runtime import NativeRequest, exclusive_or_busy, run_in_thread, session_lock
 from drowse.session.session import DrowseSession
@@ -55,7 +58,20 @@ class TransplantRequest(NativeRequest):
 
 class AttachRequest(NativeRequest):
     n_slots: Literal[16, 32] = 16
-    safetensors_base64: str | None = Field(default=None, max_length=65536)
+    safetensors_base64: str | None = Field(default=None, max_length=131_072)
+    checkpoint_base64: str | None = Field(default=None, max_length=32_000_000)
+    checkpoint_path: str | None = Field(default=None, min_length=1, max_length=4096)
+
+
+class ImportStateRequest(NativeRequest):
+    safetensors_base64: str = Field(min_length=1, max_length=131_072)
+
+
+def _decode(encoded: str) -> bytes:
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise MemorySurgeryError("Expected base64 safetensors") from exc
 
 
 def register_memory_routes(app: FastAPI) -> None:
@@ -103,15 +119,45 @@ def register_memory_routes(app: FastAPI) -> None:
         def work() -> MemoryStatus:
             with exclusive_or_busy(session):
                 options = req or AttachRequest()
-                candidate = RegisterSidecar(session.model_info["hidden_dim"],
-                                            session.cache_lineage().loaded_model_fingerprint, n_slots=options.n_slots)
+                if options.checkpoint_path is not None and options.checkpoint_base64 is not None:
+                    raise MemorySurgeryError("Supply either checkpoint_path or checkpoint_base64")
+                fingerprint = session.cache_lineage().loaded_model_fingerprint
+                source: Path | bytes | None = None
+                if options.checkpoint_path is not None:
+                    source = resolve_checkpoint_path(
+                        options.checkpoint_path,
+                        root=os.getenv("DROWSE_SIDECAR_ROOT") or os.getenv("DROWSE_ADAPTER_ROOT"),
+                    )
+                elif options.checkpoint_base64 is not None:
+                    source = _decode(options.checkpoint_base64)
+                if source is not None:
+                    candidate = RegisterSidecar.from_checkpoint(
+                        source, model=session._forward_model(), model_fingerprint=fingerprint,
+                    )
+                else:
+                    candidate = RegisterSidecar(session.model_info["hidden_dim"], fingerprint, n_slots=options.n_slots)
                 if options.safetensors_base64 is not None:
-                    try:
-                        payload = base64.b64decode(options.safetensors_base64, validate=True)
-                    except (binascii.Error, ValueError) as exc:
-                        raise MemorySurgeryError("Expected base64 safetensors") from exc
-                    candidate.import_state(payload)
+                    candidate.import_state(_decode(options.safetensors_base64))
                 session.attach_sidecar(candidate)
+                return snapshot()
+        async with session_lock(app):
+            return await run_in_thread(work)
+
+    @router.post("/sidecar/import")
+    async def import_state(req: ImportStateRequest) -> MemoryStatus:
+        def work() -> MemoryStatus:
+            with exclusive_or_busy(session):
+                resident().import_state(_decode(req.safetensors_base64))
+                session.prefix_cache.clear()
+                return snapshot()
+        async with session_lock(app):
+            return await run_in_thread(work)
+
+    @router.post("/sidecar/detach")
+    async def detach() -> MemoryStatus:
+        def work() -> MemoryStatus:
+            with exclusive_or_busy(session):
+                session.detach_sidecar()
                 return snapshot()
         async with session_lock(app):
             return await run_in_thread(work)
@@ -121,6 +167,7 @@ def register_memory_routes(app: FastAPI) -> None:
         def work() -> MemoryStatus:
             with exclusive_or_busy(session):
                 resident().reset()
+                session.prefix_cache.clear()
                 return snapshot()
         async with session_lock(app):
             return await run_in_thread(work)
@@ -131,7 +178,7 @@ def register_memory_routes(app: FastAPI) -> None:
             with exclusive_or_busy(session):
                 bank = resident()
                 return StateExport(safetensors_base64=base64.b64encode(bank.export_state()).decode(),
-                                   sha256=bank.state.digest(bank.model_fingerprint))
+                                   sha256=bank.lineage_digest(bank.model_fingerprint))
         async with session_lock(app):
             return await run_in_thread(work)
 

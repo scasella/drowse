@@ -1,7 +1,6 @@
 """Inspect and transfer the running server's memory, keeping file IO local."""
 import argparse
 import base64
-import json
 from pathlib import Path
 from typing import Any
 
@@ -28,12 +27,22 @@ def run(args: argparse.Namespace) -> None:
         path += "status"
     elif action == "save":
         path += "sidecar/export"
-    elif action == "load":
-        path += "sidecar/attach"
+    elif action == "load" or (action == "attach" and args.checkpoint is not None):
+        from drowse.memory.register_v41 import inspect_safetensors_kind, safetensors_header
+
         try:
-            data = Path(args.path).read_bytes()
-            header = json.loads(data[8:8 + int.from_bytes(data[:8], "little")])
-            body = dict(n_slots=header["slots"]["shape"][0], safetensors_base64=base64.b64encode(data).decode())
+            data = Path(args.path if action == "load" else args.checkpoint).read_bytes()
+            kind = inspect_safetensors_kind(data) if action == "load" else "v41_checkpoint"
+            encoded = base64.b64encode(data).decode()
+            if kind == "v41_checkpoint":
+                path += "sidecar/attach"
+                body = dict(checkpoint_base64=encoded)
+            elif kind == "v41_state":
+                path += "sidecar/import"
+                body = dict(safetensors_base64=encoded)
+            else:
+                path += "sidecar/attach"
+                body = dict(n_slots=safetensors_header(data)["slots"]["shape"][0], safetensors_base64=encoded)
         except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
             raise CliError("Cannot read register safetensors") from exc
     else:
@@ -58,7 +67,9 @@ GROUP = Verb("memory", "Inspect or transplant memory on a local drowse server", 
         arg("--decision-cue-token", type=nonnegative_int), arg("--max-new-tokens", type=positive_int, default=16), LIVE)),
     Verb("sidecar", "Control register memory", verbs=(
         Verb("status", "Inspect lineage and register state", run, LIVE),
-        Verb("attach", "Attach a fresh register bank", run, (arg("--slots", type=int, choices=(16, 32), default=16), LIVE)),
+        Verb("attach", "Attach a prototype or trained register checkpoint", run, (
+            arg("--slots", type=int, choices=(16, 32), default=16), arg("--checkpoint", metavar="PATH"), LIVE)),
+        Verb("detach", "Detach register memory", run, LIVE),
         Verb("save", "Save register safetensors", run, (arg("path"), LIVE)),
         Verb("load", "Restore register safetensors", run, (arg("path"), LIVE)),
         Verb("reset", "Clear both banks", run, LIVE),

@@ -811,7 +811,11 @@ export interface RuntimeMemoryService {
     layers?: number[]; kv_heads?: number[]; span?: [number, number]; followers?: number;
     write_mask_before?: boolean; decision_cue_token?: number | string; max_new_tokens?: number;
   }): Promise<TransplantResult>;
-  attach(body: { n_slots?: 16 | 32; safetensors_base64?: string }): Promise<MemoryStatus>;
+  attach(body: {
+    n_slots?: 16 | 32; safetensors_base64?: string; checkpoint_base64?: string; checkpoint_path?: string;
+  }): Promise<MemoryStatus>;
+  load_state(body: { safetensors_base64: string }): Promise<MemoryStatus>;
+  detach(): Promise<MemoryStatus>;
   reset(): Promise<MemoryStatus>;
   export(): Promise<StateExport>;
 }
@@ -870,7 +874,7 @@ export type RuntimeServiceName = keyof RuntimeServiceMap;
 
 export const RUNTIME_SERVICE_METHODS = Object.freeze({
   substrates: Object.freeze({ info: true, domainReadout: true, loopedGrid: true }),
-  memory: Object.freeze({ status: true, parity: true, transplant: true, attach: true, reset: true, export: true }),
+  memory: Object.freeze({ status: true, parity: true, transplant: true, attach: true, load_state: true, detach: true, reset: true, export: true }),
   platonic: Object.freeze({ exportAnchors: true, transfer: true, exportCircuit: true, transferCircuit: true }),
   compiler: Object.freeze({ distill: true, backfill: true, divergence: true }),
   adapters: Object.freeze({ list: true, load: true, update: true, unload: true, audit: true, compare: true, collide: true, leakage: true }),

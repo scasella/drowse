@@ -1716,7 +1716,7 @@ class DrowseSession:
         grammar = self.scene_grammar
         return CacheLineageKey.build(
             loaded_model_fingerprint=fingerprint,
-            sidecar=self.sidecar.state.digest(fingerprint) if self.sidecar is not None else "",
+            sidecar=self.sidecar.lineage_digest(fingerprint) if self.sidecar is not None else "",
             adapters=self.adapters.lineage(), program=program,
             kv_policy_digest=kv_policy_digest(getattr(self.backend, "kv_policy", None)),
             kv_policy=json.dumps({
@@ -1756,23 +1756,29 @@ class DrowseSession:
                 if self.device.type == "mps":
                     torch.mps.synchronize()
 
-    def attach_sidecar(self, sidecar: RegisterSidecar | None = None, *, n_slots: int = 16) -> RegisterSidecar:
-        """Attach compatible PyTorch working memory and clear the prefix cache.
-
-        If omitted, create an untrained sidecar with zero readback. Return
-        the attached sidecar on the session device.
-        """
+    def attach_sidecar(
+        self, sidecar: RegisterSidecar | None = None, *, n_slots: int = 16,
+        checkpoint_path: str | Path | None = None, checkpoint_bytes: bytes | None = None,
+    ) -> RegisterSidecar:
+        """Attach a compatible bank, a trained checkpoint, or a fresh zero-readback prototype."""
         from drowse.errors import MemorySurgeryError
 
+        if sum(x is not None for x in (sidecar, checkpoint_path, checkpoint_bytes)) > 1:
+            raise MemorySurgeryError("Supply only one sidecar, checkpoint path or checkpoint payload")
         busy = "Cannot attach working memory during generation"
         with self._model_exclusive(busy, phase_msg=busy):
-            sidecar_final_norm(self._forward_model())
+            model = self._forward_model()
+            sidecar_final_norm(model)
             fingerprint = loaded_model_fingerprint(self.model, self.model_id)
             width = self.model_info["hidden_dim"]
-            if sidecar is None:
+            source = checkpoint_path if checkpoint_path is not None else checkpoint_bytes
+            if source is not None:
+                sidecar = RegisterSidecar.from_checkpoint(source, model=model, model_fingerprint=fingerprint)
+            elif sidecar is None:
                 sidecar = RegisterSidecar(width, fingerprint, n_slots=n_slots)
-            if sidecar.model_fingerprint != fingerprint or sidecar.address.in_features != width:
+            if sidecar.model_fingerprint != fingerprint or sidecar.d_model != width:
                 raise MemorySurgeryError("Sidecar does not match the loaded model")
+            sidecar.validate_model(model)
             self._engine.sidecar = sidecar.to(self.device)
             self.prefix_cache.clear()
             return sidecar
@@ -1782,6 +1788,7 @@ class DrowseSession:
         busy = "Cannot detach working memory during generation"
         with self._model_exclusive(busy, phase_msg=busy):
             self._engine.sidecar = None
+            self.prefix_cache.clear()
 
     def cache_prefix(
         self,

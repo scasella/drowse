@@ -1,4 +1,14 @@
 <script module lang="ts">
+  export async function fileToBase64(file: File): Promise<string> {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const chunks: string[] = [];
+    const size = 32 * 1024;
+    for (let start = 0; start < bytes.length; start += size) {
+      chunks.push(String.fromCharCode(...bytes.subarray(start, start + size)));
+    }
+    return btoa(chunks.join(""));
+  }
+
   function indices(value: string) {
     const parts = value.split(/[,\s]+/).filter(Boolean);
     return parts.length ? parts.map(Number) : undefined;
@@ -50,6 +60,7 @@
   let cue = $state<number | null>();
   let before = $state(true);
   let slots = $state<16 | 32>(16);
+  let checkpointPath = $state("");
   let refreshing = false;
   const bank = $derived(status?.sidecar);
   const disabled = $derived(!!busy || genStatus.active);
@@ -80,6 +91,18 @@
     try { await task(); }
     catch (err) { actionError = userFacingError(err); }
     finally { busy = ""; }
+  }
+
+  function upload(input: HTMLInputElement, kind: "checkpoint" | "state") {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    void run(kind === "checkpoint" ? "Loading checkpoint…" : "Importing state…", async () => {
+      const encoded = await fileToBase64(file);
+      status = kind === "checkpoint"
+        ? await service.attach({ checkpoint_base64: encoded })
+        : await service.load_state({ safetensors_base64: encoded });
+    });
   }
 
   async function save() {
@@ -118,8 +141,8 @@
       event.preventDefault();
       void run("Checking replay…", async () => { parity = await service.parity({ prompt_prefix: prefix, suffix }); });
     }}>
-      <label>Prefix<input required bind:value={prefix} /></label>
-      <label>Suffix<input required bind:value={suffix} /></label>
+      <label>Prefix<input {disabled} required bind:value={prefix} /></label>
+      <label>Suffix<input {disabled} required bind:value={suffix} /></label>
       <button class="dw-quiet" {disabled}>Cold replay parity</button>
     </form>
     {#if parity}
@@ -145,7 +168,7 @@
             <div class="dw-sec-head">
               <label for={"prompt-" + i}>{title}</label>
               {#if turns.length}
-                <select aria-label={title + " turn"} onchange={event => {
+                <select {disabled} aria-label={title + " turn"} onchange={event => {
                   const text = turns[Number(event.currentTarget.value)].text;
                   if (i) recipient = text; else donor = text;
                   event.currentTarget.selectedIndex = 0;
@@ -155,26 +178,26 @@
                 </select>
               {/if}
             </div>
-            <textarea id={"prompt-" + i} rows="2" required value={i ? recipient : donor}
+            <textarea {disabled} id={"prompt-" + i} rows="2" required value={i ? recipient : donor}
               oninput={event => { if (i) recipient = event.currentTarget.value; else donor = event.currentTarget.value; }}></textarea>
           </div>
         {/each}
       </div>
       <div class="line">
-        <label>Component<select bind:value={component}>{#each modes as [mode, title]}<option value={mode}>{title}</option>{/each}</select></label>
-        <label>Layers<input placeholder="All · e.g. 0, 3" pattern="[0-9, ]*" bind:value={layers} /></label>
-        <label>KV heads<input placeholder="All · e.g. 0, 1" pattern="[0-9, ]*" bind:value={heads} /></label>
+        <label>Component<select {disabled} bind:value={component}>{#each modes as [mode, title]}<option value={mode}>{title}</option>{/each}</select></label>
+        <label>Layers<input {disabled} placeholder="All · e.g. 0, 3" pattern="[0-9, ]*" bind:value={layers} /></label>
+        <label>KV heads<input {disabled} placeholder="All · e.g. 0, 1" pattern="[0-9, ]*" bind:value={heads} /></label>
       </div>
       <div class="line">
-        <label>Start<input type="number" min="0" required bind:value={start} /></label>
-        <label>End (exclusive)<input type="number" min={start + 1} required={!!start || !!followers} placeholder="Auto" bind:value={end} /></label>
-        <label>Followers<input type="number" min="0" required bind:value={followers} /></label>
-        <label>Cue token ID<input type="number" min="0" placeholder="None" bind:value={cue} /></label>
+        <label>Start<input {disabled} type="number" min="0" required bind:value={start} /></label>
+        <label>End (exclusive)<input {disabled} type="number" min={start + 1} required={!!start || !!followers} placeholder="Auto" bind:value={end} /></label>
+        <label>Followers<input {disabled} type="number" min="0" required bind:value={followers} /></label>
+        <label>Cue token ID<input {disabled} type="number" min="0" placeholder="None" bind:value={cue} /></label>
       </div>
       <p class="meta">Use zero-based token positions. Auto stops before the final query. A cue adds one token to both prompts.</p>
       <div class="dw-row">
         <button class="dw-button" {disabled}>Run transplant</button>
-        <label class="check"><input type="checkbox" bind:checked={before} /> Mask before write</label>
+        <label class="check"><input {disabled} type="checkbox" bind:checked={before} /> Mask before write</label>
       </div>
     </form>
     {#if result}
@@ -208,14 +231,36 @@
       {#if bank}<span class="meta">{(bank.state_bytes / 1024).toFixed(2)} KiB · {bank.state_bytes.toLocaleString()} bytes</span>{/if}
     </div>
     {#if bank}
+      {#if bank.mode === "v41"}
+        <div class="dw-facts">
+          <b>RegisterLoRA v4.1</b>
+          {#if bank.checkpoint_name}<span>{bank.checkpoint_name}</span>{/if}
+          <span>tap L{bank.tap_layer}</span>
+          <span>readbacks {bank.readback_layers.map(layer => "L" + layer).join(", ")}</span>
+          <span>{bank.n_chunks} chunks</span>
+          <code title={bank.checkpoint_sha256 ?? undefined}>{bank.checkpoint_sha256?.slice(0, 12)}</code>
+        </div>
+      {:else}
+        <b>Untrained prototype</b>
+      {/if}
+      <div class="hash"><span>State SHA-256</span><code>{bank.sha256}</code></div>
+      {#if bank.head_occupancies.length}
+        <p class="meta">Associative occupancy per head</p>
+        <div class="dw-facts">
+          {#each bank.head_occupancies as value, i}
+            <span>H{i} <b>{fmt(value)}</b></span>
+          {/each}
+        </div>
+      {/if}
+      {@const registerMax = Math.max(1, ...bank.register_values.map(Math.abs))}
       <div class="registers">
         {#each bank.register_values as value, i}
           <div class="register" class:writing={bank.write_gate_activity[i]}>
-            <span>R{i}</span><Bar {value} max={1} bipolar width={92} /><span>{value.toFixed(3)}</span>
+            <span>R{i}</span><Bar {value} max={registerMax} bipolar width={92} /><span>{value.toFixed(3)}</span>
           </div>
         {/each}
       </div>
-      <p class="meta">Highlighted registers were written on the last forward. Slot norms are scaled to the largest slot.</p>
+      <p class="meta">Highlighted registers were active on the last write. Slot norms are scaled to the largest slot.</p>
       <div class="dw-row">
         {#each bank.slot_norms as value, i}
           <HeatmapCell {value} size={24} scale={Math.max(...bank.slot_norms, 1e-8)} title={`Slot ${i} · ${fmt(value)}`} />
@@ -223,12 +268,38 @@
       </div>
       <div class="dw-row">
         <button class="dw-quiet" {disabled} onclick={() => run("Saving…", save)}>Save state</button>
+        <label class="file">Import state
+          <input type="file" accept=".safetensors" aria-label="Import state (.safetensors)"
+            {disabled} onchange={event => upload(event.currentTarget, "state")} />
+        </label>
         <button class="dw-text" {disabled} onclick={() => run("Resetting…", async () => { status = await service.reset(); })}>Reset registers and slots</button>
+        <button class="dw-text" {disabled} onclick={() => run("Detaching…", async () => { status = await service.detach(); })}>Detach sidecar</button>
       </div>
     {:else}
-      <p class="meta">Keep two banks across generations while evicting the KV cache. The untrained readback starts at zero. Memory is shared across this server session.</p>
+      <p class="meta">Memory is shared across this server session. Save state before detaching to keep it.</p>
+      <b>RegisterLoRA v4.1</b>
+      <div class="line">
+        <label class="file">Upload trained checkpoint
+          <input type="file" accept=".safetensors" aria-label="RegisterLoRA v4.1 checkpoint (.safetensors)"
+            {disabled} onchange={event => upload(event.currentTarget, "checkpoint")} />
+        </label>
+      </div>
+      <form class="line" onsubmit={event => {
+        event.preventDefault();
+        void run("Loading checkpoint…", async () => {
+          status = await service.attach({ checkpoint_path: checkpointPath.trim() });
+        });
+      }}>
+        <label>Server checkpoint path
+          <input name="checkpoint_path" type="text" required maxlength="4096" placeholder="/path/to/checkpoint.safetensors"
+            bind:value={checkpointPath} {disabled} />
+        </label>
+        <button class="dw-quiet" disabled={disabled || !checkpointPath.trim()}>Load checkpoint path</button>
+      </form>
+      <b>Untrained prototype</b>
+      <p class="meta">The prototype starts with zero readback and leaves logits unchanged.</p>
       <div class="dw-row">
-        <select aria-label="Bank size" bind:value={slots}><option value={16}>16 slots · 16.04 KiB</option><option value={32}>32 slots · 32.04 KiB</option></select>
+        <select {disabled} aria-label="Bank size" bind:value={slots}><option value={16}>16 slots · 16.04 KiB</option><option value={32}>32 slots · 32.04 KiB</option></select>
         <button class="dw-quiet" disabled={disabled || !status} onclick={() => run("Attaching…", async () => { status = await service.attach({ n_slots: slots }); })}>Attach sidecar</button>
       </div>
     {/if}
@@ -252,6 +323,8 @@
   label { display: grid; gap: var(--s1); min-width: 0; flex: 1 1 140px; color: var(--ink2); }
   input, textarea, select { min-width: 0; border: 0; padding: var(--s2) var(--s3); border-radius: var(--r-row); background: var(--field); color: var(--ink); font: var(--type-small); }
   textarea { resize: vertical; }
+  .file { flex-basis: 240px; }
+  .file input { max-width: 100%; }
   .check { display: flex; align-items: center; flex: none; }
   .matrix { overflow: auto; }
   table { width: 100%; text-align: left; font-variant-numeric: tabular-nums; white-space: nowrap; }

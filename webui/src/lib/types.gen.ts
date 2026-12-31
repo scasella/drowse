@@ -1295,6 +1295,13 @@ export interface RecipeSamplingJSON {
 }
 
 export interface RegisterTelemetry {
+  mode: "prototype" | "v41";
+  checkpoint_name: string | null;
+  checkpoint_sha256: string | null;
+  tap_layer: number | null;
+  readback_layers: number[];
+  n_chunks: number;
+  head_occupancies: number[];
   register_values: number[];
   slot_norms: number[];
   write_gate_activity: number[];

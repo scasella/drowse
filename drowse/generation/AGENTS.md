@@ -10,7 +10,7 @@ narrow protocols (`render.ConversationHistory`).
 
 | Module | Owns |
 |---|---|
-| `decode.py` | `generate_steered`, `GenerationConfig`, `GenerationState`, the sampler (`_sampler_candidates`, `_effective_topk`, `_PenaltyState`), `build_chat_input`, `hf_generation_config` / `hf_unneutralizable_processors` |
+| `decode.py` | `generate_steered`, `GenerationConfig`, `GenerationState`, the sampler (public `sampler_candidates`, alias `_sampler_candidates`, `_effective_topk`, `_PenaltyState`), `build_chat_input`, `hf_generation_config` / `hf_unneutralizable_processors` |
 | `sampling.py` | `SamplingConfig` (frozen per-call knobs, `merged_with`), `INHERIT_SYSTEM_PROMPT` |
 | `types.py` | `GenState`, `CallSpec`, `GenerationTransaction`, `GenerationStream` |
 | `render.py` | `PromptRenderer`, `resolve_model_type`, `seat_stop_strings` |
@@ -93,9 +93,16 @@ drowse.ai browser runtime mirrors the sampler.
   `on_token` is set; the engine forces a tap for any stop list.
 - A token whose lone decode contains U+FFFD is buffered and flushed as a group
   (`token_id = -1`, no logprob). Text comes from the lazy `ChatTraits.token_text`.
-- `results.FinishReason`: `"stop"` (EOS), `"length"`, `"stop_sequence"`,
+- `results.FinishReason` is the string enum and `FinishReasonValue` its literal
+  wire type. Values are `"stop"` (EOS), `"length"`, `"stop_sequence"`,
   `"cancelled"` (client Stop, closed stream, disconnect; the batch fast path
-  marks rows its stop criterion cut).
+  marks rows its stop criterion cut) and `"reflex_stop"`.
+
+`generate_steered` takes `reflexes: Sequence[ReflexSpec] | None`. With rules,
+`controlled_steps` observes accepted steps after the yield, skipping the
+forced prefix. EOS and stop strings win. A temperature pulse changes the
+next step only. A zero pulse sets `finish_reason="reflex_stop"` and retains
+the prefix. `state.reflex_events` shares the run's event list.
 
 ### KV paths
 
@@ -137,19 +144,18 @@ no-stop-list fast path otherwise.
 
 ## Prefix cache
 
-One opt-in prompt-prefix KV slot (reuse policy: `drowse/session/AGENTS.md`).
-`build` prefills outside any steering scope with capture suspended, so the KV is a
-pure function of the tokens. A hit needs an exact token prefix and a non-empty
-suffix (the first sample reads the suffix's last logit); a static entry also needs
-a StaticCache-eligible generation fitting `max_cache_len`, and a failed static
-build falls back to a DynamicCache entry. `release(hit)` follows every reuse and a
-failed rollback drops the entry. Rollback by layer kind: full attention
-`crop(-n)`; sliding-window and conv states via upstream `activate_past_recording`
-armed after the prefill (recording a long prefill is the memory spike), then
-`crop`; recurrent states snapshotted and restored; StaticCache by resetting each
-layer's `cumulative_length` (a wrapped sliding layer cannot rewind). Static
-entries record no past states, which would reassign buffers a compiled graph
-captured. No transformers class is patched.
+One opt-in prompt-prefix KV slot (reuse policy in `drowse/session/AGENTS.md`).
+`PrefixCache.build` requests `logits_to_keep=1` or its equivalent when
+supported. Failed static builds fall back to dynamic prefill. A hit needs
+the same `CacheLineageKey`, an exact single-row token prefix and a nonempty
+suffix. Static entries also need eligibility and room for the decode.
+
+`hit` forks the cache with `copy.deepcopy` only after a match. Even a hook
+writing before the first append cannot change the committed tensors.
+Fork OOMs propagate. Other copy failures miss. `release` discards the fork
+on success or abort. Opaque static caches without `get_seq_length` are
+borrowed in place. A successful turn rewinds counters and restores saved
+linear states or drops the entry. Aborts always drop that in-place entry.
 
 ## Compile routing
 
@@ -173,6 +179,8 @@ on the K/V tensors). `take_offset_hooks()` hands the offset buffers to
 `gate_refs`); the instrument transaction, gate-channel validation and capture-mode
 table are in `drowse/readout/AGENTS.md`.
 
+- `ReadPlane.resolve_demand(..., reflex_probes=...)` unions the requested
+  geometry probes into both monitor keys and monitor probes before planning.
 - `begin` binds runs, plans, attaches capture, and arms the ring and step sink.
   Sinks append one row per forward (empty rows included), so row `k` is
   forward `k`.
@@ -216,9 +224,10 @@ raise. `GenerationResult.applied_steering` round-trips through `parse_expr`;
 
 ## Completion scoring
 
-`ChoiceScorer` (`session.score_choices` / `score_template`) gives each
-candidate's joint `log P(candidate | context)`: the logit counterpart of a
-template-derived manifold fit (`drowse/store/AGENTS.md`). `steering=` shows
+`ChoiceScorer` takes a lazy `model: Callable[[], Any]` so each score uses
+the current adapter selection. `session.score_choices` and `score_template`
+return each candidate's joint `log P(candidate | context)`, the logit
+counterpart of a template-derived manifold fit (`drowse/store/AGENTS.md`). `steering=` shows
 whether steering shifted the distribution, not just the argmax.
 
 - Raw model distribution: fp32 `log_softmax`, temperature 1, no top-k/top-p.

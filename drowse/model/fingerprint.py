@@ -153,7 +153,7 @@ def resolve_model_revision(model_id: str) -> str | None:
     return str(HfApi().resolve_revision(model_id).resolved)
 
 
-def _pinned_revision(model_id: str) -> str | None:
+def pinned_revision(model_id: str) -> str | None:
     """:func:`resolve_model_revision`, failing open to an unpinned read."""
     try:
         return resolve_model_revision(model_id)
@@ -162,6 +162,9 @@ def _pinned_revision(model_id: str) -> str | None:
         # that follows reports the repo problem in its own words, or serves
         # an already-cached snapshot.
         return None
+
+
+_pinned_revision = pinned_revision
 
 
 def model_source_fingerprint(
@@ -196,7 +199,7 @@ def model_source_fingerprint(
         resolved_load_dtype = resolve_dtype(dtype, resolved_device)
         if config is None:
             if revision is None:
-                revision = _pinned_revision(model_id)
+                revision = pinned_revision(model_id)
             config = AutoConfig.from_pretrained(
                 model_id, trust_remote_code=False,
                 **({"revision": revision} if revision else {}),

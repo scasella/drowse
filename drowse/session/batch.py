@@ -33,7 +33,7 @@ from drowse.generation.decode import (
 )
 from drowse.generation.finalize import MIN_ELAPSED_FOR_RATE, FinalReads
 from drowse.generation.prefix_cache import PREFIX_CACHE_MIN_TOKENS
-from drowse.generation.results import FinishReason, GenerationResult, RunSet
+from drowse.generation.results import FinishReasonValue, GenerationResult, RunSet
 from drowse.generation.sampling import (
     INHERIT_SYSTEM_PROMPT,
     InheritSystemPrompt,
@@ -199,7 +199,7 @@ def trim_generated(
     pad_id: int,
     max_new_tokens: int,
     cancelled: bool = False,
-) -> tuple[list[int], FinishReason]:
+) -> tuple[list[int], FinishReasonValue]:
     """One HF output row as ``(generated_ids, finish_reason)``.
 
     Cuts at the first EOS (``"stop"``).  A row with no EOS ends in ``"length"``
@@ -209,7 +209,7 @@ def trim_generated(
     """
     raw_ids = [int(tok) for tok in row.detach().to("cpu").tolist()]
     tokens: list[int] = []
-    finish_reason: FinishReason = "length"
+    finish_reason: FinishReasonValue = "length"
     for token_id in raw_ids:
         if token_id in eos_ids:
             finish_reason = "stop"
@@ -431,10 +431,7 @@ class FastBatchPath:
                 vocab=int(text_cfg.vocab_size),
                 eos_ids=sorted(eos_ids),
                 pad_id=pad_id,
-                steering_active=bool(
-                    self._steering.hooks or self._steering.unit_hooks
-                    or self._steering.uses_compiled_offsets
-                ),
+                steering_active=self._steering.is_active,
             )
             user_stop = BatchStopCriteria(self._gen_state)
             start = time.monotonic()
@@ -534,6 +531,7 @@ class BatchRunner:
         static_cache_active: Callable[[], bool],
         default_max_tokens: Callable[[], int],
         fast: FastBatchPath | None = None,
+        sequential: Callable[[], bool] = lambda: False,
     ) -> None:
         self._generate_one = generate_one
         self._tree = tree
@@ -543,6 +541,7 @@ class BatchRunner:
         self._prefill_inactive = prefill_inactive
         self._static_cache_active = static_cache_active
         self._default_max_tokens = default_max_tokens
+        self._sequential = sequential
         self._fast = fast
 
     # -- public surfaces ----------------------------------------------------
@@ -615,7 +614,7 @@ class BatchRunner:
         prompts_in: Any = prompts
         if not isinstance(prompts_in, list) or not prompts_in:
             raise GenerationRequestError("generate_batch: prompts must be a non-empty list")
-        if self._fast is not None:
+        if self._fast is not None and not self._sequential():
             fast = self._fast.run(
                 prompts,
                 steering=steering,

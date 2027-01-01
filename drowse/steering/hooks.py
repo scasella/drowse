@@ -799,6 +799,10 @@ class SteeringManager:
     # -- the forward ---------------------------------------------------------
 
     @property
+    def is_active(self) -> bool:
+        return bool(self.hooks or self.unit_hooks or self.uses_compiled_offsets)
+
+    @property
     def frame(self) -> "tuple[int, ...] | list[int]":
         """Where each control fires in the coming forward (:data:`OFF`,
         :data:`EVERY_ROW`, :data:`LAST_ROW`)."""
@@ -807,6 +811,14 @@ class SteeringManager:
     @property
     def sink_column(self) -> int | None:
         return self._state.sink_column
+
+    def set_frame(self, frame: Sequence[int] | None) -> None:
+        """Use a caller-evaluated control frame for a backend forward."""
+        rest = self.plan.rest_frame if self.plan is not None else (EVERY_ROW,)
+        if frame is not None and (len(frame) != len(rest) or any(v not in (OFF, EVERY_ROW, LAST_ROW) for v in frame)):
+            from drowse.errors import RequestError
+            raise RequestError("Invalid program control frame")
+        self._state.frame = rest if frame is None else tuple(frame)
 
     def begin_forward(
         self,

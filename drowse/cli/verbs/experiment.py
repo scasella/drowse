@@ -4,16 +4,18 @@ fan, transcript replay, and the behavior-manifold naturalness eval."""
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from pathlib import Path
 from typing import Any
 
 from drowse.cli.context import (
-    CliError, check_steering, effective_config, emit_json, open_session, progress,
+    CliError, check_steering, effective_config, emit_json, existing_template, open_session, progress,
 )
+from drowse.cli.verbs.witness import XRAY
 from drowse.cli.spec import (
     CONFIG, INJECTION, JSON, MODEL, MODEL_LOAD, PROBES, STEER, TOP_K_ALTS, Verb,
-    arg, positive_int,
+    OneOf, arg, positive_int,
 )
 
 # ---------------------------------------------------------------------------
@@ -140,12 +142,167 @@ def run_naturalness(args: argparse.Namespace) -> None:
         print(f"  -> {closer} steering stays closer to the behavior manifold (Δmean={delta:+.4f})")
 
 
+def _read_spec(path: str) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CliError(f"cannot read {path}: {exc}") from exc
+
+
+def _check_selector(selector: str) -> None:
+    if not selector.strip():
+        raise CliError("selector must not be blank")
+    check_steering(f"1 {selector}")
+
+
+def run_envelope(args: argparse.Namespace) -> None:
+    from drowse.cli.alpha_grid import parse_alpha_list
+    from drowse.verify import evaluate_stability_envelope
+
+    grid = parse_alpha_list(args.alphas)
+    effective_config(args, default_max_tokens=32)
+    _check_selector(args.selector)
+    with open_session(args) as session:
+        scan = evaluate_stability_envelope(session, args.selector, args.prompts, grid, max_new_tokens=args.max_tokens)
+    if args.json_output:
+        emit_json(scan.to_dict())
+        return
+    print("alpha    zone       KL       repeat   entropy  perplexity  target shift")
+    for row in scan.points:
+        stats = (row.mean_kl, row.repetition_rate, row.mean_entropy, row.perplexity, row.target_shift)
+        print(f"{row.alpha:6.3f}   {row.zone:9}  " + "  ".join("—" if v is None else f"{v:.5g}" for v in stats))
+    print(f"Safe through {scan.safe_max_alpha}, caution through {scan.caution_max_alpha}, collapse at {scan.collapse_alpha}")
+
+
+def run_null_test(args: argparse.Namespace) -> None:
+    from drowse.verify import PromptMarginScorer, TemplateChoiceScorer, run_null_arena
+
+    if args.template is not None:
+        scorer = TemplateChoiceScorer(existing_template(args.template), args.value)
+    elif args.prompts and args.value is None:
+        payload = _read_spec(args.prompts)
+        if not isinstance(payload, dict) or set(payload) != {"prompts", "positive", "negative"}:
+            raise CliError("expected a JSON object with prompts, positive and negative")
+        scorer = PromptMarginScorer(**payload)
+    else:
+        raise CliError("choose --template NAME [--value TEXT] or --prompts FILE")
+    effective_config(args)
+    _check_selector(args.selector)
+    with open_session(args) as session:
+        result = run_null_arena(session, args.selector, scorer=scorer, n_nulls=args.n_nulls,
+                                seed=args.seed, alpha=args.alpha)
+    if args.json_output:
+        emit_json(result.to_dict())
+        return
+    print(f"{result.verdict}  p={result.p_value:.5g}  target Δ={result.target_delta:.5g}  "
+          f"null mean={result.null_mean:.5g}  p95={result.null_p95:.5g}  max={result.null_max:.5g}")
+
+
+def run_counterbalanced(args: argparse.Namespace) -> None:
+    from drowse.verify.counterbalanced import evaluate_items, parse_items
+
+    spec = _read_spec(args.spec_json)
+    rows = spec.get("items") if isinstance(spec, dict) else spec
+    protocol = args.protocol or (spec.get("protocol") if isinstance(spec, dict) else None) or "crossed_s4"
+    items = parse_items(protocol, rows)
+    effective_config(args)
+    check_steering(args.steer)
+    with open_session(args) as session:
+        report = evaluate_items(session, items, steering=args.steer)
+    if args.json_output:
+        emit_json(report.to_dict())
+        return
+    for key, value in report.to_dict().items():
+        print(f"{key:<22} {value}")
+
+
+def run_backfill(args: argparse.Namespace) -> None:
+    from drowse.loom.tree import LoomTree
+    from drowse.reflex import backfill_probe_on_path
+
+    effective_config(args)
+    tree = LoomTree.load(args.tree)
+    with open_session(args) as session:
+        session.restore_tree(tree.to_dict(include_tokens=True))
+        name = session.add_probe(args.selector)
+        report = backfill_probe_on_path(session, name, args.leaf or session.tree.active_node_id,
+                                        max_nodes=args.max_nodes)
+        session.tree.save(args.output)
+    if args.json_output:
+        emit_json(report)
+    else:
+        print(f"Updated {report['tokens_updated']} tokens in {len(report['node_ids'])} turns. Saved {args.output}")
+
+
+def run_reflex(args: argparse.Namespace) -> None:
+    from drowse.reflex import ReflexSpec, generate_with_reflex
+    from drowse.generation.sampling import SamplingConfig
+
+    effective_config(args, default_max_tokens=128)
+    spec = ReflexSpec(args.reflex, probe=args.probe, threshold=args.threshold, k=args.branches,
+                      patience=args.patience, action=args.action)
+    with open_session(args) as session:
+        if args.probe:
+            session.add_probe(args.probe, as_name=args.probe)
+        runs = generate_with_reflex(session, args.prompt, reflexes=[spec],
+                                    sampling=SamplingConfig(max_tokens=args.max_tokens, seed=args.seed, logprobs=0))
+        if args.output:
+            session.tree.save(args.output)
+    if args.json_output:
+        emit_json(runs.to_dict())
+    else:
+        for row in runs:
+            print(row.text)
+            for event in row.reflex_events:
+                print(event)
+        if runs.metrics:
+            print(runs.metrics)
+
+
 _MAX_TOKENS = "--max-tokens"
 
 GROUP = Verb(
     "experiment", "Run and replay experiment trees",
     description="Repeatable research runs.",
     verbs=(
+        XRAY,
+        Verb("backfill", "Replay a probe on a saved Loom path", run=run_backfill,
+             args=(MODEL, arg("selector"), arg("tree"), arg("--leaf"), arg("--max-nodes", type=positive_int, default=8),
+                   arg("-o", "--output", required=True), MODEL_LOAD, JSON, CONFIG)),
+        Verb("reflex", "Generate with a closed-loop control", run=run_reflex,
+             args=(MODEL, arg("prompt"), arg("--reflex", choices=("anti_collapse", "branch_on_doubt", "verify_pause"),
+                   default="anti_collapse"), arg("--probe"), arg("--threshold", type=float, default=0),
+                   arg("--branches", type=positive_int, default=2), arg("--patience", type=positive_int, default=3),
+                   arg("--action", choices=("stop", "pulse"), default="stop"), arg("--seed", type=int, default=0),
+                   arg(_MAX_TOKENS, type=positive_int), arg("-o", "--output"), MODEL_LOAD, JSON, CONFIG)),
+        Verb(
+            "envelope", "Scan coherence limits for one steering selector", run=run_envelope,
+            args=(
+                MODEL, arg("selector"),
+                arg("--prompts", nargs="+", default=["Describe a quiet morning.", "How does a bicycle work?"]),
+                arg("--alphas", default="0:1:0.1", help="Comma list, start:stop:step or linspace(a,b,n)"),
+                arg(_MAX_TOKENS, type=positive_int, default=None, help="Tokens per prompt (default 32)"),
+                MODEL_LOAD, JSON, INJECTION, CONFIG,
+            ),
+        ),
+        Verb(
+            "null-test", "Compare a direction against matched random writes", run=run_null_test,
+            args=(
+                MODEL, arg("selector"),
+                OneOf((arg("--template", metavar="NAME"), arg("--prompts", metavar="FILE",
+                       help="JSON object with prompts (array), positive and negative completions"))),
+                arg("--value", help="Template value to score (default first)"),
+                arg("--n-nulls", type=positive_int, default=99), arg("--alpha", type=float, default=.5),
+                arg("--seed", type=int, default=0), MODEL_LOAD, JSON, INJECTION, CONFIG,
+            ),
+        ),
+        Verb(
+            "counterbalanced", "Test recall and conflicting rule choices", run=run_counterbalanced,
+            args=(
+                MODEL, arg("spec_json", help="Path to a JSON item array or an object with protocol and items"),
+                arg("--protocol", choices=("crossed_s4", "multi_foil")), STEER, MODEL_LOAD, JSON, INJECTION, CONFIG,
+            ),
+        ),
         Verb(
             "fan", "Run an alpha grid as one experiment", run=run_fan,
             description="Generate one loom sibling per alpha-grid row.",

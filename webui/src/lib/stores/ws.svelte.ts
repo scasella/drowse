@@ -63,12 +63,14 @@ import {
 import {
   MAX_SPARKLINE,
   highlightState,
+  probeRack,
   refreshProbeList,
   resetProbeStreams,
   setProbeAggregates,
   snapshotProbeBaseline,
   updateProbesFromReadings,
 } from "./probes.svelte";
+import { activeReflexSpecs, clearReflexEvents, recordReflexEvents } from "./reflex.svelte";
 import { buildSamplingPayload, samplingState } from "./sampling.svelte";
 import { refreshSession } from "./session.svelte";
 import {
@@ -191,6 +193,14 @@ export function ensureRuntimeChannel(
     // from the authoritative tree, holding later frames until it lands.
     if (disposition === "tree_resync") beginTreeRecovery(loomTree.rev);
   };
+  const dispatchBuffered = (msg: WSServerMessage, snapshotRev: number): void => {
+    if (msg.type === "tree_mutated" && msg.rev <= snapshotRev) {
+      // The snapshot covers the mutation, but it can't clear client-only events.
+      if (msg.op === "restore" || msg.op === "reset") clearReflexEvents();
+      return;
+    }
+    dispatch(msg);
+  };
   const clearConnection = (): void => {
     if (wsConn.channel !== channel) return;
     tokenQueue.flush();
@@ -233,13 +243,7 @@ export function ensureRuntimeChannel(
         treeRecovering = false;
         requiredTreeRevision = 0;
         const pending = treeRecoveryBuffer.splice(0);
-        for (const buffered of pending) {
-          if (
-            buffered.type === "tree_mutated" &&
-            buffered.rev <= loomTree.rev
-          ) continue;
-          dispatch(buffered);
-        }
+        for (const buffered of pending) dispatchBuffered(buffered, loomTree.rev);
       } catch (error) {
         if (wsConn.channel !== channel || serial !== treeRecoverySerial) return;
         treeRecovering = false;
@@ -350,11 +354,10 @@ export function ensureRuntimeChannel(
       });
       rehydrating = false;
       for (const msg of bufferedMessages) {
-        if (msg.type === "tree_mutated" && msg.rev <= snap.rev) continue;
         if (msg.type === "error" && msg.code === "EVENT_SEQUENCE_GAP") {
           recoverSequenceGap(msg);
         } else {
-          dispatch(msg);
+          dispatchBuffered(msg, snap.rev);
         }
       }
       bufferedMessages.length = 0;
@@ -475,6 +478,7 @@ function handleWsMessage(msg: WSServerMessage, receivedAt = performance.now()): 
       // former parent, so every connected client crosses an authoritative
       // full-snapshot barrier for this operation.
       if (msg.op === "restore") {
+        clearReflexEvents();
         return "tree_resync";
       }
       // Apply the delta; on rev gap, full re-fetch.
@@ -686,6 +690,10 @@ function handleWsMessage(msg: WSServerMessage, receivedAt = performance.now()): 
       }
       return;
     }
+    case "reflex_pause":
+      recordReflexEvents(msg.node_id, [msg]);
+      pushToast(`Paused by ${msg.kind} at token #${msg.position}`);
+      return;
     case "done": {
       adoptStreamingNode(msg.node_id);
       const lastSibling = msg.sibling_index + 1 >= msg.sibling_count || msg.result.finish_reason === "cancelled";
@@ -711,6 +719,10 @@ function handleWsMessage(msg: WSServerMessage, receivedAt = performance.now()): 
         setProbeAggregates(mergedReadings(msg.result?.measurements));
       }
       const turn = _currentWriteTurn();
+      if (msg.result?.reflex_events?.length) {
+        recordReflexEvents(msg.node_id, msg.result.reflex_events);
+        if (turn) turn.reflexEvents = msg.result.reflex_events;
+      }
       if (turn) {
         // A stateless reply (a comparison) has no node to resync from; its
         // text is whole on ``done`` even when the stream dropped frames. The
@@ -859,6 +871,10 @@ function handleWsMessage(msg: WSServerMessage, receivedAt = performance.now()): 
 
 // ------------------------------------------------- send primitives ---
 
+export function attachedGeometryProbes(): string[] {
+  return probeRack.active.filter(name => probeRack.entries.get(name)?.info.family === "geometry");
+}
+
 export interface SendGenerateOpts {
   append_same_role?: boolean;
   stateless?: boolean;
@@ -986,8 +1002,12 @@ async function sendSubmitNow(
   const parent = requestedParent === "active@drain"
     ? loomTree.active_node_id
     : requestedParent;
+  const reflexes = generatedRole !== null && (opts.n ?? 1) === 1
+    ? activeReflexSpecs(attachedGeometryProbes())
+    : undefined;
   const payload: WSClientMessage = {
     type: "submit",
+    ...(reflexes ? { reflexes } : {}),
     text,
     authored_role: authoredRole,
     generated_role: generatedRole,
@@ -1043,8 +1063,12 @@ export async function sendGenerate(
   // Update genStatus.maxTokens locally so the progress bar widths know
   // their target before the first token lands.
   genStatus.maxTokens = sampling?.max_tokens ?? samplingState.max_tokens;
+  const reflexes = !opts.stateless && (opts.n ?? 1) === 1
+    ? activeReflexSpecs(attachedGeometryProbes())
+    : undefined;
   const payload: WSClientMessage = {
     type: "generate",
+    ...(reflexes ? { reflexes } : {}),
     ...(opts.append_same_role !== undefined ? { append_same_role: opts.append_same_role } : {}),
     // A continue: no committed turn, the model speaks next from the
     // anchor node.

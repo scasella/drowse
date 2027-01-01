@@ -4,14 +4,16 @@ import math
 import threading
 import warnings
 from contextlib import contextmanager
-from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizerBase
 
-from drowse.generation.results import FinishReason, TokenAlt
+from drowse.generation.results import FinishReason, FinishReasonValue, TokenAlt
+from drowse.reflex.rules import ReflexRun, ReflexSpec
 from drowse.generation.token_callback import StepTokenCallback
 from drowse.model.chat import ChatTraits, takes_enable_thinking
 from drowse.model.scene import (
@@ -52,7 +54,7 @@ class GenerationConfig:
     thinking: bool | None = None
 
 
-def _sampler_candidates(
+def sampler_candidates(
     logits: torch.Tensor,
     config: GenerationConfig,
     topk_k: int,
@@ -89,6 +91,9 @@ def _sampler_candidates(
     probs.div_(probs.sum(dim=-1, keepdim=True))
 
     return top_idx[0].to(dtype=torch.long), probs[0].to(dtype=torch.float32)
+
+
+_sampler_candidates = sampler_candidates
 
 
 def _effective_topk(config: GenerationConfig, vocab: int) -> int:
@@ -237,7 +242,8 @@ class GenerationState:
         self.stop_requested = threading.Event()
         self._cancellation = threading.local()
         self.thinking_end_idx: int = 0
-        self.finish_reason: FinishReason = "stop"
+        self.finish_reason: FinishReasonValue = "stop"
+        self.reflex_events: list[dict[str, Any]] = []
         # For each on_token emission, the index in generated_ids of the
         # token that triggered it (last buffered ID for multi-byte emits),
         # plus whether the emit was thinking. Used to map per-token probe
@@ -279,6 +285,7 @@ class GenerationState:
         self.thinking_end_idx = 0
         self.finish_reason = "stop"
         self.emit_map = []
+        self.reflex_events = []
         self.response_text = None
         self.response_aggregate_index = None
 
@@ -580,6 +587,7 @@ def generate_steered(
     steering_active: bool = True,
     want_perplexity: bool = True,
     traits: ChatTraits | None = None,
+    reflexes: Sequence[ReflexSpec] | None = None,
 ) -> list[int]:
     """
     Runs in a worker thread (not the async event loop).
@@ -610,7 +618,7 @@ def generate_steered(
 
     Sets ``state.finish_reason`` on exit: "stop" (EOS), "length" (max
     tokens), "stop_sequence" (stop string matched), "cancelled" (an external
-    stop cut the reply).
+    stop cut the reply), or "reflex_stop" (a control settled the prefix).
 
     ``score_callback`` enables probe-gated triggers: when set,
     it's invoked after every forward pass and the returned
@@ -876,9 +884,42 @@ def generate_steered(
 
     # The last forward's probe readings, for the next forward's gates.
     probe_scores: dict[str, float] | None = None
+
+    def controlled_steps(rules: ReflexRun) -> Iterator[int]:
+        # Resuming after yield observes the accepted step, including buffered
+        # bytes and suppressed delimiters. EOS and stop-string breaks win.
+        nonlocal config
+        baseline = config
+        for step in range(baseline.max_new_tokens):
+            yield step
+            config = baseline
+            if forced_prefix and step < len(forced_prefix):
+                continue
+            pulse = rules.observe(
+                generated_ids, math.log(current_perplexity or 1.0),
+                math.exp(chosen_logprob) if chosen_logprob is not None else 0.0,
+                probe_scores or {},
+            )
+            if pulse == 0:
+                state.finish_reason = FinishReason.REFLEX_STOP.value
+                event = rules.events[-1]
+                if event["action"] == "reflex_pause":
+                    event["prompt_prefix"] = tokenizer.decode(input_ids[0].tolist() + generated_ids)
+                return
+            if pulse is not None:
+                config = replace(baseline, temperature=pulse)
+
+    state.reflex_events = []
+    steps: range | Iterator[int] = range(config.max_new_tokens)
+    if reflexes:
+        rules = ReflexRun(reflexes)
+        state.reflex_events = rules.events
+        logprobs = logprobs or 0
+        want_perplexity = True
+        steps = controlled_steps(rules)
     try:
         with torch.inference_mode():
-            for _ in range(config.max_new_tokens):
+            for _ in steps:
                 if state.is_stop_requested():
                     state.finish_reason = "cancelled"
                     break

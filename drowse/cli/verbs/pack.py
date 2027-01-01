@@ -1,5 +1,5 @@
 """``drowse pack <verb>`` — the manifold lifecycle (install / share / inspect /
-remove).  Pure IO over ``~/.drowse/manifolds/``; no verb loads a model."""
+remove).  Only anchor export loads a model."""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ import argparse
 from typing import Any
 
 from drowse.cli.context import (
-    CliError, emit_json, existing_folder, iter_manifolds, note, progress,
+    CliError, emit_json, existing_folder, iter_manifolds, note, open_session, progress,
     resolve_manifold, user_errors,
 )
-from drowse.cli.spec import FORCE, JSON, MODEL_OPT, VERBOSE, YES, Verb, arg
+from drowse.cli.spec import FORCE, JSON, MODEL_LOAD, MODEL_OPT, VERBOSE, YES, Verb, arg
 
 
 def run_ls(args: argparse.Namespace) -> None:
@@ -238,8 +238,16 @@ def run_export_archive(args: argparse.Namespace) -> None:
     from drowse.store.archive import export_drowse_archive
 
     ns, name = resolve_manifold(args.name)
-    with user_errors(RuntimeError, ValueError):
-        written = export_drowse_archive(ns, name, output=args.output)
+    if args.with_anchors:
+        from drowse.fit.platonic import export_anchored_pack
+
+        if not args.model:
+            raise CliError("--with-anchors requires -m MODEL")
+        with open_session(args) as session:
+            written = export_anchored_pack(session, f"{ns}/{name}", args.output)
+    else:
+        with user_errors(RuntimeError, ValueError):
+            written = export_drowse_archive(ns, name, output=args.output)
     print(f"Wrote {written}")
 
 
@@ -335,7 +343,8 @@ GROUP = Verb(
                     run=run_export_archive,
                     description="Write one manifold closure (manifest, corpora, "
                                 "fitted pairs, referenced template) as a .drowse archive.",
-                    args=(_NAME, arg("-o", "--output", default=None, metavar="FILE")),
+                    args=(_NAME, MODEL_OPT, MODEL_LOAD, arg("--with-anchors", action="store_true"),
+                          arg("-o", "--output", default=None, metavar="FILE")),
                 ),
             ),
         ),

@@ -22,8 +22,9 @@ with `maturin develop --uv -r` (or reinstall). Rust checks: `cargo fmt --all`,
 
 Use `[hf]` for streamed dataset-backed lens/SAE fitting, `[gguf]` for GGUF
 export, `[research]` for the analysis examples, and `[notebook]` for the Plotly
-notebook helpers. SAELens, the HTTP server, and the prebuilt dashboard are part
-of the base install. `[cuda]` adds bitsandbytes and Hugging Face
+notebook helpers. The base install includes the HTTP server and prebuilt
+dashboard. Add `[sae]` for SAELens 6.x, `[mlx]` for the Apple Silicon backend
+or `[remote]` for the remote dashboard proxy. `[cuda]` adds bitsandbytes and Hugging Face
 `kernels`; `[flash]` adds the stable, tested FlashAttention path. Install
 `.[cuda,flash]` for both. The CUDA and FlashAttention extras are Linux/CUDA-only.
 
@@ -33,9 +34,12 @@ of the base install. `[cuda]` adds bitsandbytes and Hugging Face
 pytest -q -m "not gpu"              # CI-equivalent CPU suite
 pytest -q tests/                    # everything available on this machine
 pytest -q tests/gpu/test_smoke.py   # real-model smoke tests
+pytest -q -m mlx                    # live Apple Silicon MLX smoke test
 ```
 
-Tests marked `gpu` need CUDA or Apple Silicon MPS and may download model weights.
+Tests marked `gpu` need CUDA or Apple Silicon and may download model weights.
+The `mlx` test also carries `gpu`. Install `.[dev,mlx]` and set
+`DROWSE_TEST_MLX_MODEL` to an MLX checkpoint to run it.
 CI runs the non-GPU suite on Python 3.13.
 
 ## Static checks
@@ -76,17 +80,21 @@ drowse-core's wasm build from it. A change to shared code lands here first and
 reaches the site in the next release, when drowse.ai bumps its pin. Its own
 checks run in that repository's CI.
 
-The parity fixtures under `tests/fixtures/browser/` are the Python reference
-outputs the browser runtime replays. Changing engine semantics they cover means
-regenerating them here and updating the browser runtime in drowse.ai.
+Shared fixtures live in `tests/fixtures/`. For example, the Python and wasm
+bindings both check `melatonin_wire.json`. After a deliberate wire change,
+regenerate it with `python -m tests.support.wire_identity` and check both
+bindings (see [tests](tests/AGENTS.md)).
 
 ## Adding a new model architecture
 
-If you want to add another model's architecture, add an entry to `drowse/model/loading.py:_ARCH_PROFILES`, keyed by the HuggingFace `model_type`: `_prof(accessor)`, or `_prof(accessor, tested=True)` once it has a real-model smoke result. The accessor takes a loaded model and returns the list of transformer blocks; `_LAYER_ACCESSORS` and `_TESTED_ARCHS` are derived views over that one registry. The rest of the code (`capture.py`, `hooks.py`, `monitor.py`) doesn't depend on the architecture.
+Start with `get_layers` in `drowse/model/arch.py`. It takes the first
+nonempty `nn.ModuleList` along `_LAYER_PATHS`. Add a path only if the decoder
+uses a new layout. Add the model type to `TESTED_ARCHS` once it has
+end-to-end coverage. Other families load with a one-time warning.
 
 If the model is quirky (multimodal text extraction, FP8 dequantization,
 nonstandard tokenizer behavior), inspect the existing text-only multimodal path
-and architecture-specific workarounds in `drowse/model/loading.py`. Include a focused
+and architecture-specific workarounds in `drowse/model/load.py`. Include a focused
 accessor test and a real-model smoke result when possible.
 
 ## PRs

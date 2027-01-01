@@ -2,31 +2,34 @@
 
 One `DrowseSession` served over OpenAI `/v1/*`, Ollama `/api/*` and the native
 `/drowse/v1/*` tree (REST, SSE, one WebSocket), plus the dashboard at `/` when `web=True`
-(`drowse/web/AGENTS.md`). Handlers validate, take the lock, call public session APIs and
-serialize. Top layer: no session-private reads and no imports of a sibling's `_private`
-helper (shared helpers live in `runtime.py`, `errors.py`, `operations.py`,
+(`drowse/web/AGENTS.md`). Handlers validate, take the locks their work needs,
+call public session APIs and serialize. This layer avoids session-private reads
+and imports of a sibling's `_private` helper (shared helpers live in `runtime.py`, `errors.py`, `operations.py`,
 `request_helpers.py`).
 
 ## Module map
 
 | Module | Owns |
 |---|---|
-| `app.py` | `create_app(session, default_steering, cors_origins, api_key, *, web, max_request_bytes)`, the only export. Registers OpenAI, Ollama, operation routes (installs `app.state.operations`), native routers, the WebSocket, then the dashboard (its catch-all must come last) |
-| `runtime.py` | `session_lock(app)`, `refuse_if_busy`, `exclusive_or_busy`, `attached_probe_names` (every family's roster), `run_in_thread` / `finish_worker` / `stream_events`, `ClosingStreamingResponse`, `NativeRequest`, `session_router()` |
+| `app.py` | `create_app(session, default_steering, cors_origins, api_key, *, web, max_request_bytes)`, the only export. Initializes `app.state.witness` as `AuditStore(drowse_home() / "witness")`. Registers OpenAI, Ollama, operation routes (installs `app.state.operations`), native routers, the WebSocket, then the dashboard (its catch-all must come last) |
+| `runtime.py` | `session_lock(app)`, `session_lock_or_busy`, `refuse_if_busy`, `exclusive_or_busy`, `attached_probe_names` (every family's roster), `run_in_thread` / `finish_worker` / `stream_events`, `ClosingStreamingResponse`, `NativeRequest`, `session_router()` |
 | `errors.py` | `describe_error` (the one classifier), `protocol_error` (the three envelopes), `validation_message` |
 | `security.py` | `HttpSecurityMiddleware`, `ws_auth_ok` |
 | `operations.py` | `run_operation` (SSE-or-JSON jobs), `OperationLedger` (receipts), `Preparation` / `PreparationGroup` (polled jobs) |
 | `request_helpers.py` | `build_sampling_config` (the one `SamplingConfig` construction site), `compose_request_steering`, `flatten_content`, `validate_logit_bias` |
 | `compat/` | `CompatGeneration` + shared driver; `openai.py`, `ollama.py`; `model_names.py` (Ollama aliases: `_HF_TO_OLLAMA_ALIASES`, else `<family>:<size>`) |
 | `*_routes.py` + `*_models.py` | native REST: sessions, profiles, probes, tree, manifolds, templates, instruments, units |
+| `verify_routes.py`, `witness_routes.py` | verification runs, evidence retention, sealing and audits |
+| `adapter_routes.py`, `memory_routes.py` | adapter mounts and diagnostics, cache and register experiments |
+| `compiler_routes.py`, `platonic_routes.py`, `substrate_routes.py` | distillation, backfill and divergence, portable and circuit transfer, backend health and dictionaries |
 | `ws_stream.py`, `ws_models.py`, `ws_events.py` | `WS /sessions/{id}/stream`, frame schemas, `GET /sessions/{id}/requests/{id}` |
-| `response_models.py` | response `TypedDict`s for every non-streaming native route |
+| `response_models.py` | shared response `TypedDict`s alongside route-local types |
 
 Native request bodies subclass `NativeRequest` (`extra="forbid"`); Ollama bodies are
 `extra="allow"` (clients send fields drowse ignores; explicit `null` reads as unset). A
-non-streaming native route annotates its return with a `response_models.py` `TypedDict`
-named like the dashboard's TS interface; `scripts/generate_webui_types.py` renders
-`webui/src/lib/types.gen.ts` from it (`drowse/web/AGENTS.md`). `_Open` (`extra="allow"`)
+native route can declare its own response `TypedDict` (memory, Platonic and
+substrate routes). `scripts/generate_webui_types.py` renders both shared and
+route-local JSON response schemas into `webui/src/lib/types.gen.ts` (`drowse/web/AGENTS.md`). `_Open` (`extra="allow"`)
 marks payloads from engine serializers, which a closed model would truncate. Only `PATCH
 /sessions/{id}` mutates `session.config`; per-request sampling and steering ride the call.
 
@@ -35,11 +38,16 @@ marks payloads from engine serializers, which a closed model would truncate. Onl
 | Guard | On contention |
 |---|---|
 | Session lock `runtime.session_lock(app)`: one FIFO `asyncio.Lock`, shared by all protocols | waits `SESSION_LOCK_TIMEOUT_SECONDS = 300`, then `SessionLockTimeout` (503) |
+| `runtime.session_lock_or_busy(app)` | takes the session lock only if immediately available, else `EngineBusyError` (409), including queued waiters |
 | Exclusive-GPU section `session.gen_lock`, taken non-blocking by the engine and every model op | `ConcurrentGenerationError` / `ConcurrentExtractionError` (409) |
 | `refuse_if_busy(session)`, non-blocking probe of `gen_lock` | `EngineBusyError` (409) |
 | Loom reservation (`LoomTree.reserve`) | `MutationDuringGenerationError` (409) |
 | `PreparationGroup`: one lens or SAE preparation at a time | 409 |
 
+- `platonic_routes.py` and model-vocabulary readout in `substrate_routes.py`
+  use `session_lock_or_busy`. CPU work on `witness/verify`, `reflex/divergence`,
+  `substrates/looped-grid` and explicit-matrix `substrates/domain-readout`
+  skips the session and model locks. Divergence snapshots rows under the tree lock.
 - Forward passes and hook state run under the session lock: compat generations, a WS turn
   (the whole `n`-way fan), `steering/validate`, tree restore/reset/transcript load,
   `joint-logprobs`, instrument `live` / `source` / `token-readout` / SAE load, every
@@ -99,6 +107,13 @@ deployment concerns.
   parameter from the scope (so the access log never sees one), applies the host and origin
   rules, and takes the key as a bearer header or one `drowse.auth.<base64url-unpadded-key>`
   subprotocol (browsers cannot set WebSocket headers). Only `drowse.v1` is echoed.
+- A live `drowse_audit_v1*` bearer ticket authorizes only
+  `POST /drowse/v1/witness/{verify,replay,sign}`. Unknown, expired and
+  out-of-scope tickets get 403. `ws_auth_ok` rejects audit credentials,
+  including the browser subprotocol on a keyless server.
+- When set, `DROWSE_ADAPTER_ROOT` confines `POST /drowse/v1/adapters/load`
+  to an existing directory. The loader checks the resolved source, weights
+  and config separately, including symlink targets.
 - The CLI binds `127.0.0.1` and refuses a non-loopback bind without a key.
 
 ## OpenAI and Ollama (`compat/`)
@@ -211,6 +226,35 @@ Paths carry `{session_id}` but only `"default"` resolves; `S` below is
   fetch is the units `fetch` preparation (no session lock; an uncatalogued model is 404 at
   POST; `DELETE` is 409, a fetch is not cancellable).
 
+### Research routes
+
+These routes sit directly under `/drowse/v1`, outside `S`. Methods are POST
+unless marked otherwise.
+
+- `/verify/{envelope,null-test,counterbalanced}` returns a report. With
+  `capture: true` it also retains evidence and returns a `result_id` for sealing.
+- `/witness/{xray,seal}` runs checks or seals a result or loom snapshot.
+  `GET /witness/bundles/{bundle_sha256}` downloads the ZIP.
+  `/witness/audit/{open,upload}` issues tickets for `/witness/{verify,replay,sign}`.
+- `GET /adapters`, `/adapters/load`, `PATCH` or `DELETE /adapters/{name}`
+  manage mounts. `/adapters/{audit,compare,collide,leakage}` inspects them.
+- `GET /memory/status`, `/memory/{parity,transplant}` and
+  `/memory/sidecar/{attach,import,reset,export,detach}` inspect or change memory.
+  Attach a prototype or supply one RegisterLoRA checkpoint via
+  `checkpoint_base64` or `checkpoint_path`. Resolve server paths including
+  symlinks under `DROWSE_SIDECAR_ROOT`, falling back to `DROWSE_ADAPTER_ROOT`.
+  With neither set, any server-readable file is eligible. Attach validates
+  optional `safetensors_base64` before replacing the bank. Import restores
+  state into the attached bank. Audit tickets cannot access these routes.
+- `/compile/distill` returns the report and scanner sources.
+  `/probes/{name:path}/backfill` replays a path. `/reflex/divergence` reads a node.
+- `/platonic/export-anchors` returns a base64 archive. `/platonic/transfer`
+  takes one installed name or uploaded archive. `/units/{export,transfer}-circuit`
+  extracts or tests a signature.
+- `GET /session/health` and `GET /substrates/info` report backend and model
+  capabilities. `/substrates/{domain-readout,looped-grid}` scores dictionary
+  entries or indexes repeated layer passes.
+
 ## Long-running operations (`operations.py`)
 
 **Progress operations** (`/extract`, manifold `install` / `generate` / `fit`, template
@@ -268,6 +312,9 @@ Inbound (`ws_models.py`):
   A fork needs `fork_node_id`, `fork_raw_index` and exactly one of `fork_alt_token_id` /
   non-empty `fork_replacement_text`, and takes steering and sampling from the source node's
   recipe. A message's `label` is the per-turn cast label the scene stitcher renders.
+- `submit` and `generate` accept `reflexes` (`WSReflexes`, at most 16)
+  for one non-fork reply only. `branch_on_doubt` requires Python
+  `generate_with_reflex` and is refused here.
 - `stop {request_id?}` stops the running turn (only a matching one if `request_id` is set).
 
 Outbound:
@@ -278,6 +325,9 @@ Outbound:
   (`ws_events.build_token_event`); the loom row keeps a projection of it
   (`readout/measurements.py::token_row_measurements`; full traces only under
   `persist_per_layer_scores`).
+- A pause sends `reflex_pause` with the event and node ID before `done`.
+  Nonempty events ride `done.result.reflex_events`. A control that settles
+  the prefix reports `finish_reason: "reflex_stop"`.
 - `done {result: {text, tokens, finish_reason, applied_steering, usage, tok_per_sec, elapsed,
   measurements?, mean_logprob, mean_surprise}, node_id, sibling_index, sibling_count}` with the
   aggregate-scope envelope and the engine's own decode rate. A client `stop` or disconnect

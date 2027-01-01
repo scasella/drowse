@@ -31,8 +31,8 @@ from __future__ import annotations
 import json
 import threading
 import weakref
-from collections.abc import Callable, Mapping
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -144,6 +144,16 @@ class ArtifactRegistry:
     def manifolds(self) -> Mapping[str, Manifold]:
         """Read-only view of the loaded manifolds (registry key → Manifold)."""
         return MappingProxyType(self._manifolds)
+
+    @contextmanager
+    def temporary_loads(self) -> Iterator[None]:
+        """Keep lazy loads local to an experiment under the model lock."""
+        profiles, manifolds = self._profiles, self._manifolds
+        self._profiles, self._manifolds = profiles.copy(), manifolds.copy()
+        try:
+            yield
+        finally:
+            self._profiles, self._manifolds = profiles, manifolds
 
     # --------------------------------------------------------- listeners
 
@@ -575,7 +585,10 @@ class ArtifactRegistry:
                 f"manifold '{key}' was fitted for different loaded weights "
                 f"under {model_id}; run `drowse manifold fit` again"
             )
-        if metadata.get("fit_mode", "authored") != "baked":
+        # Transferred pairs have source provenance, never target capture rows.
+        if transferred_from is not None and metadata.get("method") != "manifold_procrustes_transfer":
+            raise ManifoldNotRegisteredError(f"manifold '{key}' lacks transfer provenance")
+        if transferred_from is None and metadata.get("fit_mode", "authored") != "baked":
             from drowse.fit.pipeline import prepare_manifold_capture_identity
             from drowse.store.manifold_folder import ManifoldFolder
 

@@ -15,7 +15,7 @@ scale the kernel are in `steering/hooks.py`.
 ## Module map
 
 Internal order: `domains`, `rbf` → `subspace` → `invert`, `manifold`, `tube` →
-`inject`, `topology`, `fold`, `transfer`; `packing` sits under `manifold`;
+`inject`, `topology`, `fold`, `transfer`, `platonic`; `packing` sits under `manifold`;
 `whitener`, `procrustes`, `gguf`, `profile` stand alone.
 
 | Module | Owns |
@@ -31,6 +31,7 @@ Internal order: `domains`, `rbf` → `subspace` → `invert`, `manifold`, `tube`
 | `coreconv.py` | `np32`/`t32`, `LayerSubspace` and `Manifold` to and from core dicts |
 | `fold.py` | `fold_directions_to_subspace`, `folded_directions`, `project_profile` |
 | `profile.py`, `gguf.py` | `Profile` and its safetensors codec, `linear_sum`; the llama.cpp control-vector codec |
+| `platonic.py` | `AnchorHost`, `SourceHost`, `PortableAnchorBundle`, `TargetFrame`, `PlatonicTransferReport`, `relative_depth`, `extract_portable_anchors`, `transport_portable_pack` |
 | `procrustes.py`, `transfer.py` | `fit_alignment`, `alignment_quality`; `transfer_manifold_subspaces` |
 
 ## Invariants
@@ -345,6 +346,27 @@ volume-preserving isotropic approximation `σ·(Π sᵢ)^(1/R)` (`sᵢ` the sing
 values of `L`) unless `L` is orthogonal. Shares are re-baked with the target
 whitener, curved origins re-solved against the target neutral means, and
 uncovered layers drop.
+
+### Portable (Platonic) transfer
+
+`extract_portable_anchors` records neutral-relative coordinates
+`(X − μ) @ read.T` of a raw fit on 8–1024 distinct nonblank prompts
+(up to 4096 characters each). After reserving the larger of four prompts
+or a quarter of the set (rounded down), training rows must outnumber the
+largest fitted rank.
+Under the 250 KB cap (`ANCHOR_PROJECTIONS_MAX_BYTES = 249_999`), it ranks
+layers by Mahalanobis share and trims the tail to preserve ≥ 19 direction
+nulls when requested and feasible. If even the first layer cannot support
+that resolution it keeps the real layers that fit.
+
+`transport_portable_pack` resolves relative-depth collisions before target
+capture. Only training rows enter the whitened target dual-ridge solve and
+orthogonal Procrustes fit. The permutation test conditions on that fit and
+shuffles whole held-out prompts across all layers together. Each direction
+null gets its own fit and counts jointly across layers or drops in full.
+Held-out Pearson correlation and the tests (direction test when supplied)
+give `UNIVERSAL_CONCEPT`, `PARTIAL_TRANSFER` or `MODEL_SPECIFIC_QUIRK`.
+See `tests/geometry/test_platonic.py`.
 
 Tests: `tests/geometry/` (CPU-only; `test_manifold_math.py` holds the kernel
 identities); the core's own are `cargo test -p drowse-core` (`fit_golden`,

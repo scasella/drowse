@@ -45,6 +45,8 @@
   import DrawerOutlet from "./drawers/DrawerOutlet.svelte";
   import Workbench from "./panels/workbench/Workbench.svelte";
   import RoomSections from "./panels/rooms/RoomSections.svelte";
+  import ModelWitness from "./panels/rooms/ModelWitness.svelte";
+  import MemoryRoom from "./panels/rooms/MemoryRoom.svelte";
   import LensRoom from "./panels/rooms/LensRoom.svelte";
   import UnitsRoom from "./panels/rooms/UnitsRoom.svelte";
   import ProbesRoom from "./panels/rooms/ProbesRoom.svelte";
@@ -431,8 +433,10 @@
         <div class="room" in:rise><ProbesRoom /></div>
       {:else if route.room === "artifacts"}
         <div class="room" in:rise><ArtifactsRoom /></div>
+      {:else if route.room === "memory"}
+        <div class="room" in:rise><MemoryRoom /></div>
       {:else if route.room === "model"}
-        <div class="room" in:rise><RoomSections room="model" /></div>
+        <div class="room" in:rise><RoomSections room="model" panels={{ witness: ModelWitness }} /></div>
       {/if}
     </main>
 

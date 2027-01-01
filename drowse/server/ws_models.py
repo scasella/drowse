@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field, FiniteFloat, NonNegativeInt, model_validator
+from pydantic import BeforeValidator, Field, FiniteFloat, NonNegativeInt, model_validator
 from pydantic_core import PydanticCustomError
 
 from drowse.generation.results import GenerationResult
 from drowse.generation.sampling import SamplingConfig
+from drowse.reflex.rules import ReflexSpec
 from drowse.server import request_helpers
 from drowse.server.compat import usage_dict
 from drowse.server.runtime import NativeRequest
@@ -48,6 +49,20 @@ class WSInputMessage(NativeRequest):
     label: str | None = None
 
 
+def _single_reply_reflex(value: Any) -> Any:
+    kind = value.kind if isinstance(value, ReflexSpec) else value.get("kind") if isinstance(value, dict) else None
+    if kind == "branch_on_doubt":
+        raise PydanticCustomError(
+            "reflexes",
+            "branch_on_doubt requires Python generate_with_reflex. "
+            "For a single reply use verify_pause followed by drowse_fork_token.",
+        )
+    return value
+
+
+WSReflexes = Annotated[list[Annotated[ReflexSpec, BeforeValidator(_single_reply_reflex)]], Field(max_length=16)]
+
+
 class WSGenerateMessage(NativeRequest):
     """The specialist generation frame: fork, shadow, seat.
 
@@ -62,6 +77,7 @@ class WSGenerateMessage(NativeRequest):
     system_prompt: str | None = None
     steering: str | None = None
     sampling: WSSamplingParams | None = None
+    reflexes: WSReflexes | None = None
     thinking: bool | None = None
     stateless: bool = True
     raw: bool = False
@@ -97,6 +113,8 @@ class WSGenerateMessage(NativeRequest):
             self.fork_replacement_text,
         )
         is_fork = any(value is not None for value in fork_values)
+        if self.reflexes and (is_fork or self.n != 1):
+            raise PydanticCustomError("reflexes", "Reflexes require one non-fork generation")
         if self.fork_seed is not None and not is_fork:
             raise PydanticCustomError("fork_fields", "A continuation seed requires a token fork")
         has_alt = self.fork_alt_token_id is not None
@@ -133,6 +151,7 @@ class WSSubmitMessage(NativeRequest):
     generated_role: Literal["user", "assistant"] | None = None
     steering: str | None = None
     sampling: WSSamplingParams | None = None
+    reflexes: WSReflexes | None = None
     thinking: bool | None = None
     authored_thinking: str | None = None
     raw: bool = False
@@ -192,6 +211,7 @@ def result_to_json(result: GenerationResult) -> dict[str, Any]:
     engine's own timing: a page that read the stream slower than the model
     wrote it (a resync) cannot measure the model's rate from frame arrivals."""
     return {
+        **({"reflex_events": result.reflex_events} if result.reflex_events else {}),
         "text": result.text,
         "tokens": result.token_count,
         "finish_reason": result.finish_reason,

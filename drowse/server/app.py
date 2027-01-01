@@ -9,22 +9,31 @@ import time
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from drowse.base.paths import drowse_home
+from drowse.server.adapter_routes import register_adapter_routes
 from drowse.server.compat.ollama import register_ollama_routes
 from drowse.server.compat.openai import register_openai_routes
+from drowse.server.compiler_routes import register_compiler_routes
 from drowse.server.errors import install_error_handlers
 from drowse.server.instrument_routes import register_instrument_routes
 from drowse.server.manifold_routes import register_manifold_routes
+from drowse.server.memory_routes import register_memory_routes
 from drowse.server.operations import register_operation_routes
+from drowse.server.platonic_routes import register_platonic_routes
 from drowse.server.probe_routes import register_probe_routes
 from drowse.server.profile_routes import register_profile_routes
 from drowse.server.security import DEFAULT_MAX_REQUEST_BYTES, HttpSecurityMiddleware, parse_origin
 from drowse.server.session_routes import register_session_routes
+from drowse.server.substrate_routes import register_substrate_routes
 from drowse.server.template_routes import register_template_routes
 from drowse.server.unit_routes import register_unit_routes
 from drowse.server.tree_routes import register_tree_routes
+from drowse.server.verify_routes import register_verify_routes
+from drowse.server.witness_routes import register_witness_routes
 from drowse.server.ws_stream import register_ws_stream
 from drowse.session.session import DrowseSession
 from drowse.steering.terms import Steering
+from drowse.witness.audit import AuditStore
 
 
 def create_app(
@@ -49,6 +58,7 @@ def create_app(
         raise ValueError("max_request_bytes must be a positive integer")
     app = FastAPI(title="drowse", description="OpenAI- and Ollama-compatible API with activation steering")
     app.state.session = session
+    app.state.witness = AuditStore(drowse_home() / "witness")
     app.state.session_lock = asyncio.Lock()
     app.state.default_steering = default_steering
     app.state.created_ts = int(time.time())
@@ -67,14 +77,21 @@ def create_app(
     register_ollama_routes(app)
     for register in (
         register_operation_routes,
+        register_adapter_routes,
+        register_compiler_routes,
         register_manifold_routes,
+        register_memory_routes,
         register_template_routes,
         register_session_routes,
+        register_substrate_routes,
         register_tree_routes,
         register_profile_routes,
+        register_platonic_routes,
         register_probe_routes,
         register_instrument_routes,
         register_unit_routes,
+        register_verify_routes,
+        register_witness_routes,
         register_ws_stream,
     ):
         register(app)

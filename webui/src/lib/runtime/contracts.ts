@@ -1,5 +1,10 @@
 import type {
-  CorrelationData,
+  AnchorExport, CircuitSignature, CircuitTransferReport, ContrastItem, PlatonicTransferResponse,
+  CompileResponse, BackfillReport, DivergenceReport,
+  MemoryStatus, StateExport, ReplayParity, TransplantResult,
+  AdapterComparison, AdapterInfo, AdapterList, CollisionReport, LeakageReport, WeightAudit,
+  AuditTicketJSON, WitnessSealJSON, WitnessVerificationJSON, WitnessReplayJSON, AttestationJSON, ModelXRayJSON,
+  CorrelationData, CrossedS4JSON, MultiFoilJSON, NullArenaJSON, StabilityEnvelopeJSON,
   CreateDiscoverManifoldRequest,
   CreateManifoldFromTemplateRequest,
   CreateManifoldRequest,
@@ -188,7 +193,7 @@ export type RuntimeEngine = "melatonin";
 export type HookWireFormat = "melatonin-hook-program-v1";
 /** How a variant's weights are stored: f16 safetensors, or MLC's published q4f32_1 shards, which
  *  melatonin reads as they are (drowse-core DESIGN.md §8, decision 7). */
-export type WeightFormat = "safetensors-f16" | "mlc-q4f32_1";
+export type WeightFormat = "safetensors-f16" | "mlc-q4f32_1" | "gt-vq4d-v1";
 
 /** The build a variant runs on. A melatonin or drowse-core release changes it, and with it
  *  `runtimeIdentitySha256`, but not the model identity, so packs, context bindings, fitted
@@ -448,6 +453,7 @@ export interface RuntimeOperationReceipt {
 }
 
 export interface RuntimeSessionsService {
+  health?(): Promise<import("../types").BackendHealth>;
   operationStatus?(operationId: string): Promise<RuntimeOperationReceipt>;
   list(): Promise<{ sessions: SessionInfo[] }>;
   get(id?: string): Promise<SessionInfo>;
@@ -724,7 +730,117 @@ export interface InstalledInstrumentPackActivationResult {
   reloadRequired: false;
 }
 
+/** Optional local-model experiments. Hosted and fake runtimes can omit this service. */
+export interface RuntimeVerifyService {
+  envelope(body: {
+    capture?: boolean;
+    selector: string; prompts: string[]; alphas?: string | number[]; max_tokens?: number;
+    thresholds?: { kl_ceiling?: number; repetition_ceiling?: number; entropy_floor?: number; entropy_floor_ratio?: number | null };
+  }): Promise<StabilityEnvelopeJSON>;
+  nullTest(body: {
+    capture?: boolean;
+    selector: string; alpha?: number; n_nulls?: number; seed?: number; layers?: number[] | string;
+    template?: string; value?: string; prompts?: string[]; positive?: string; negative?: string; probe?: string;
+  }): Promise<NullArenaJSON>;
+  counterbalanced(body: {
+    capture?: boolean;
+    protocol: "crossed_s4" | "multi_foil"; items: Record<string, unknown>[]; steering?: string;
+    template?: string; clause_bias_threshold?: number; n_bootstrap?: number; seed?: number;
+  }): Promise<CrossedS4JSON | MultiFoilJSON>;
+}
+
+export interface RuntimeWitnessService {
+  download?(bundle_sha256: string): Promise<Blob>;
+  uploadAudit?(body: { bundle_base64: string }): Promise<AuditTicketJSON>;
+  seal(body: {
+    result_id?: string; expected_revision?: number;
+    claims?: { id: string; metric: string; op: ">=" | "<=" | ">" | "<" | "=="; threshold: number; claimed_value: number }[];
+    split_lockbox?: { dev_hashes?: string[]; eval_hashes?: string[]; excluded_hashes?: string[] };
+  }): Promise<WitnessSealJSON>;
+  openAudit(body: { bundle_sha256: string } | { workspace_revision: number }): Promise<AuditTicketJSON>;
+  verify(body: { audit_id: string }): Promise<WitnessVerificationJSON>;
+  replay(body: { audit_id: string }): Promise<WitnessReplayJSON>;
+  sign(body: { audit_id: string; auditor_id: string; model: string; verdict: "APPROVED" | "VETOED"; findings: string[] }): Promise<AttestationJSON>;
+  xray(body: { checks?: string[]; seed?: number; include_envelope?: boolean; max_tokens?: number; expected_revision?: number }): Promise<ModelXRayJSON>;
+}
+
+export type AdapterOptions = Partial<Pick<AdapterInfo, "scale" | "enabled" | "layers" | "sites" | "positions">>;
+type AdapterMatrices = number[][] | Record<string, number[][]>;
+export interface RuntimePlatonicService {
+  exportAnchors(body: { name: string; anchor_prompts?: string[] }): Promise<AnchorExport>;
+  transfer(body: { name?: string; archive_base64?: string; n_nulls?: number; seed?: number; save?: boolean }): Promise<PlatonicTransferResponse>;
+  exportCircuit(body: { units: string[]; probe_prompts: (string | ContrastItem)[] }): Promise<CircuitSignature>;
+  transferCircuit(body: { signature: CircuitSignature; contrast_items: ContrastItem[]; n_null_circuits?: number;
+    depth_tolerance?: number; seed?: number }): Promise<CircuitTransferReport>;
+}
+
+export interface RuntimeCompilerService {
+  distill(body: { selector: string; texts: string[]; labels?: number[]; domain?: "auto" | "code" | "trace" | "prose";
+    layer_band?: "all" | "middle" | "late"; layers?: number[];
+    seed?: number; holdout_frac?: number; max_weights?: number; fidelity_threshold?: number }): Promise<CompileResponse>;
+  backfill(name: string, body: { leaf_node_id?: string; max_nodes?: number }): Promise<BackfillReport>;
+  divergence(body: { node_id: string; probe_name: string; mu?: number; sigma?: number;
+    conf_floor?: number; doubt_ceiling?: number; p_token?: (number | null)[] }): Promise<DivergenceReport>;
+}
+
+export interface RuntimeAdapterService {
+  list(): Promise<AdapterList>;
+  load(body: AdapterOptions & { path: string; name?: string; mlx_scale?: number }): Promise<AdapterInfo>;
+  update(name: string, body: AdapterOptions): Promise<AdapterInfo>;
+  unload(name: string): Promise<AdapterInfo>;
+  audit(body: { names?: string[]; paths?: string[] }): Promise<WeightAudit>;
+  compare(body: { adapter_old?: string; adapter_new: string; prompt: string; seed?: number; max_tokens?: number }): Promise<AdapterComparison>;
+  collide(body: {
+    texts: string[]; adapter_old?: string; adapter_new: string; stack?: boolean; top_k?: number;
+    mode?: "mask_positions" | "shift_centroid" | "site_filter" | "input_nullspace";
+    collision_positions?: number[]; sites?: string[]; protected_basis_V?: AdapterMatrices;
+    protected_texts?: string[]; basis_rank?: number;
+  }): Promise<CollisionReport>;
+  leakage(body: {
+    adapter_name: string; protected_basis_V?: AdapterMatrices; heldout_activations_X?: AdapterMatrices; texts?: string[];
+    protected_texts?: string[]; heldout_texts?: string[]; basis_rank?: number;
+  }): Promise<LeakageReport>;
+}
+
+export type MemoryComponent = "pre_rope_K" | "V" | "full_KV" | "deltanet_recurrent" | "deltanet_conv" | "factorial";
+export interface RuntimeMemoryService {
+  status(): Promise<MemoryStatus>;
+  parity(body: { prompt_prefix: string | number[]; suffix: string | number[]; steering?: string }): Promise<ReplayParity>;
+  transplant(body: {
+    donor_input: string | number[]; recipient_input: string | number[]; component?: MemoryComponent;
+    layers?: number[]; kv_heads?: number[]; span?: [number, number]; followers?: number;
+    write_mask_before?: boolean; decision_cue_token?: number | string; max_new_tokens?: number;
+  }): Promise<TransplantResult>;
+  attach(body: {
+    n_slots?: 16 | 32; safetensors_base64?: string; checkpoint_base64?: string; checkpoint_path?: string;
+  }): Promise<MemoryStatus>;
+  load_state(body: { safetensors_base64: string }): Promise<MemoryStatus>;
+  detach(): Promise<MemoryStatus>;
+  reset(): Promise<MemoryStatus>;
+  export(): Promise<StateExport>;
+}
+
+export interface RuntimeSubstrateService {
+  info(): Promise<import("../types").SubstrateInfo>;
+  domainReadout(body: {
+    kind: "vocab" | "spectral" | "pathway";
+    h_transported: number[];
+    matrix?: number[][];
+    labels?: string[];
+    ontology_ids?: string[];
+    top_k?: number;
+  }): Promise<import("../types").DomainResult>;
+  loopedGrid(body: { n_layers?: number; passes: number; states?: number[][][] }): Promise<import("../types").GridResult>;
+}
+
 export interface RuntimeClient {
+  readonly substrates?: RuntimeSubstrateService;
+  readonly memory?: RuntimeMemoryService;
+  readonly platonic?: RuntimePlatonicService;
+  readonly compiler?: RuntimeCompilerService;
+  readonly adapters?: RuntimeAdapterService;
+  readonly witness?: RuntimeWitnessService;
+  readonly verify?: RuntimeVerifyService;
   readonly mode: RuntimeMode;
   readonly sessions: RuntimeSessionsService;
   readonly profiles: RuntimeProfilesService;
@@ -738,6 +854,13 @@ export interface RuntimeClient {
 }
 
 export interface RuntimeServiceMap {
+  substrates: RuntimeSubstrateService;
+  memory: RuntimeMemoryService;
+  platonic: RuntimePlatonicService;
+  compiler: RuntimeCompilerService;
+  adapters: RuntimeAdapterService;
+  witness: RuntimeWitnessService;
+  verify: RuntimeVerifyService;
   sessions: RuntimeSessionsService;
   profiles: RuntimeProfilesService;
   probes: RuntimeProbesService;
@@ -750,7 +873,15 @@ export interface RuntimeServiceMap {
 export type RuntimeServiceName = keyof RuntimeServiceMap;
 
 export const RUNTIME_SERVICE_METHODS = Object.freeze({
+  substrates: Object.freeze({ info: true, domainReadout: true, loopedGrid: true }),
+  memory: Object.freeze({ status: true, parity: true, transplant: true, attach: true, load_state: true, detach: true, reset: true, export: true }),
+  platonic: Object.freeze({ exportAnchors: true, transfer: true, exportCircuit: true, transferCircuit: true }),
+  compiler: Object.freeze({ distill: true, backfill: true, divergence: true }),
+  adapters: Object.freeze({ list: true, load: true, update: true, unload: true, audit: true, compare: true, collide: true, leakage: true }),
+  witness: Object.freeze({ seal: true, openAudit: true, verify: true, replay: true, sign: true, xray: true, download: true, uploadAudit: true }),
+  verify: Object.freeze({ envelope: true, nullTest: true, counterbalanced: true }),
   sessions: Object.freeze({
+    health: true,
     operationStatus: true,
     list: true,
     get: true,

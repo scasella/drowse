@@ -130,7 +130,14 @@ function jsonBody(body: unknown): RequestInit {
 
 // =========================================================== sessions ==
 
+export const apiSubstrates: import("./runtime/contracts").RuntimeSubstrateService = {
+  info: () => request("/drowse/v1/substrates/info"),
+  domainReadout: body => request("/drowse/v1/substrates/domain-readout", jsonBody(body)),
+  loopedGrid: body => request("/drowse/v1/substrates/looped-grid", jsonBody(body)),
+};
+
 export const apiSessions = {
+  health: () => request<import("./types").BackendHealth>("/drowse/v1/session/health"),
   requestStatus(requestId: string, id: string = SESSION): Promise<import("./runtime/requestJournal").RuntimeRequestStatus> {
     return request(`${SESSION_BASE(id)}/requests/${encodeURIComponent(requestId)}`);
   },
@@ -301,6 +308,68 @@ export const apiManifolds = {
   merge(req: MergeManifoldRequest): Promise<ManifoldInfo> {
     return request(`${MANIFOLDS_BASE}/merge`, jsonBody(req));
   },
+};
+
+const MEMORY = "/drowse/v1/memory";
+export const apiMemory: import("./runtime/contracts").RuntimeMemoryService = {
+  status: () => request(MEMORY + "/status"),
+  parity: body => request(MEMORY + "/parity", jsonBody(body)),
+  transplant: body => request(MEMORY + "/transplant", jsonBody(body)),
+  attach: body => request(MEMORY + "/sidecar/attach", jsonBody(body)),
+  load_state: body => request(MEMORY + "/sidecar/import", jsonBody(body)),
+  detach: () => request(MEMORY + "/sidecar/detach", jsonBody({})),
+  reset: () => request(MEMORY + "/sidecar/reset", jsonBody({})),
+  export: () => request(MEMORY + "/sidecar/export", jsonBody({})),
+};
+
+export const apiPlatonic: import("./runtime/contracts").RuntimePlatonicService = {
+  exportAnchors: body => request("/drowse/v1/platonic/export-anchors", jsonBody(body)),
+  transfer: body => request("/drowse/v1/platonic/transfer", jsonBody(body)),
+  exportCircuit: body => request("/drowse/v1/units/export-circuit", jsonBody(body)),
+  transferCircuit: body => request("/drowse/v1/units/transfer-circuit", jsonBody(body)),
+};
+
+export const apiCompiler: import("./runtime/contracts").RuntimeCompilerService = {
+  distill: body => request("/drowse/v1/compile/distill", jsonBody(body)),
+  backfill: (name, body) => request("/drowse/v1/probes/" + encodeURIComponent(name) + "/backfill", jsonBody(body)),
+  divergence: body => request("/drowse/v1/reflex/divergence", jsonBody(body)),
+};
+
+const ADAPTERS = "/drowse/v1/adapters";
+export const apiAdapters: import("./runtime/contracts").RuntimeAdapterService = {
+  list: () => request(ADAPTERS),
+  load: body => request(ADAPTERS + "/load", jsonBody(body)),
+  update: (name, body) => request(ADAPTERS + "/" + encodeURIComponent(name), { ...jsonBody(body), method: "PATCH" }),
+  unload: name => request(ADAPTERS + "/" + encodeURIComponent(name), { method: "DELETE" }),
+  audit: body => request(ADAPTERS + "/audit", jsonBody(body)),
+  compare: body => request(ADAPTERS + "/compare", jsonBody(body)),
+  collide: body => request(ADAPTERS + "/collide", jsonBody(body)),
+  leakage: body => request(ADAPTERS + "/leakage", jsonBody(body)),
+};
+
+export const apiWitness: import("./runtime/contracts").RuntimeWitnessService = {
+  async download(bundle_sha256) {
+    const path = `/drowse/v1/witness/bundles/${encodeURIComponent(bundle_sha256)}`;
+    const response = await fetch(path, { headers: authHeaders({ Accept: "application/zip" }) });
+    if (!response.ok) {
+      const { text, json } = await parseBody(response);
+      throw new ApiError(response.status, path, text, json);
+    }
+    return response.blob();
+  },
+  uploadAudit: body => request("/drowse/v1/witness/audit/upload", jsonBody(body)),
+  seal: body => request("/drowse/v1/witness/seal", jsonBody(body)),
+  openAudit: body => request("/drowse/v1/witness/audit/open", jsonBody(body)),
+  verify: body => request("/drowse/v1/witness/verify", jsonBody(body)),
+  replay: body => request("/drowse/v1/witness/replay", jsonBody(body)),
+  sign: body => request("/drowse/v1/witness/sign", jsonBody(body)),
+  xray: body => request("/drowse/v1/witness/xray", jsonBody(body)),
+};
+
+export const apiVerify: import("./runtime/contracts").RuntimeVerifyService = {
+  envelope: body => request("/drowse/v1/verify/envelope", jsonBody(body)),
+  nullTest: body => request("/drowse/v1/verify/null-test", jsonBody(body)),
+  counterbalanced: body => request("/drowse/v1/verify/counterbalanced", jsonBody(body)),
 };
 
 const TEMPLATES_BASE = "/drowse/v1/templates";

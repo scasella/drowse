@@ -22,7 +22,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock, create_autospec
 
 from drowse.events import EventBus
-from drowse.generation.results import FinishReason, GenerationResult, RunSet
+from drowse.generation.results import FinishReasonValue, GenerationResult, RunSet
 from drowse.loom.recipe import Recipe
 from drowse.loom.tree import LoomTree
 from drowse.readout.types import (
@@ -345,7 +345,7 @@ class StubSession:
                 )
                 # Like the engine's decode loop: an external stop that ends
                 # the reply finishes it ``cancelled``.
-                finish_reason: FinishReason = "stop"
+                finish_reason: FinishReasonValue = "stop"
                 if self._block_until_stop:
                     import time
                     deadline = time.monotonic() + 5

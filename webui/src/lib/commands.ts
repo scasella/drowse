@@ -40,6 +40,7 @@ const ROOM_KEYWORDS: Record<Room, string> = {
   lens: "jacobian j-lens r-lens s-lens layer by layer predictions read token by token",
   probes: "readings vectors concepts scales manifolds read token by token",
   artifacts: "setup fit fetch install build download catalog lenses saes packs templates roles",
+  memory: "cache lineage parity transplant KV recurrence register sidecar",
   model: "health device runtime api access key layers neurons heads shape",
 };
 

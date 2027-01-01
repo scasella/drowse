@@ -1,4 +1,7 @@
+"""Token events, completed generations and summaries across runs."""
+
 from __future__ import annotations
+from enum import StrEnum
 import csv
 import json
 from dataclasses import asdict, dataclass, field
@@ -12,10 +15,19 @@ if TYPE_CHECKING:
 #: Why a generation ended.  ``"stop"`` is EOS, ``"length"`` the token budget,
 #: ``"stop_sequence"`` a matched stop string and ``"cancelled"`` an external
 #: stop (a client Stop, a closed stream or a disconnect) that cut the reply
-#: before it finished.  The loom node, the transcript and the wire carry exactly
+#: before it finished. "reflex_stop" settles a control-triggered prefix.
+#: The loom node, the transcript and the wire carry exactly
 #: these values, and their readers refuse any other.
-FinishReason = Literal["stop", "length", "stop_sequence", "cancelled"]
-FINISH_REASONS: frozenset[str] = frozenset(get_args(FinishReason))
+class FinishReason(StrEnum):
+    STOP = "stop"
+    LENGTH = "length"
+    STOP_SEQUENCE = "stop_sequence"
+    CANCELLED = "cancelled"
+    REFLEX_STOP = "reflex_stop"
+
+
+FinishReasonValue = Literal["stop", "length", "stop_sequence", "cancelled", "reflex_stop"]
+FINISH_REASONS: frozenset[str] = frozenset(get_args(FinishReasonValue))
 
 
 @dataclass(frozen=True)
@@ -118,7 +130,7 @@ class GenerationResult:
     # Active-steering coefficient map at generation time: term -> coefficient.
     steering_alphas: dict[str, float] = field(default_factory=dict)
     prompt_tokens: int = 0
-    finish_reason: FinishReason = "stop"
+    finish_reason: FinishReasonValue = "stop"
     # Per-completion-token ``(token_id, logprob, top_alts)`` — populated
     # only when chosen-logprob capture is live (any ``on_token`` consumer
     # or an explicit logprobs request). ``top_alts`` is a list of
@@ -161,8 +173,11 @@ class GenerationResult:
     # serializes.  ``None`` when nothing was measured.
     measurements: dict[str, Any] | None = None
 
+    reflex_events: list[dict[str, Any]] = field(default_factory=list)
+
     def to_dict(self) -> dict[str, Any]:
         return {
+            **({"reflex_events": self.reflex_events} if self.reflex_events else {}),
             "text": self.text,
             "tokens": list(self.tokens),
             "token_count": self.token_count,
@@ -276,7 +291,7 @@ class TokenEvent:
     # ``top_logprobs: list[tuple[int, float]]`` pair shape — entries now
     # carry decoded text so consumers don't re-tokenize.
     top_alts: list[TokenAlt] | None = None
-    finish_reason: FinishReason | None = None
+    finish_reason: FinishReasonValue | None = None
     # Per-probe subspace readings computed inline against the latest
     # captured hidden state — the full coordinate readout
     # (:class:`ProbeReading`: coords + fraction + nearest + residual,

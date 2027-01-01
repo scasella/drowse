@@ -7,11 +7,13 @@
   // (``sectionShown``), as the Units room does.
   import type { Component } from "svelte";
   import RoomSections from "./RoomSections.svelte";
+  import Compile from "./artifacts/Compile.svelte";
+  import Adapters from "./artifacts/Adapters.svelte";
   import UnitCatalog from "./artifacts/UnitCatalog.svelte";
   import LensSources from "./artifacts/LensSources.svelte";
   import SaeSources from "./artifacts/SaeSources.svelte";
 
-  const panels: Readonly<Record<string, Component>> = { units: UnitCatalog, lenses: LensSources, saes: SaeSources };
+  const panels: Readonly<Record<string, Component>> = { compile: Compile, adapters: Adapters, units: UnitCatalog, lenses: LensSources, saes: SaeSources };
 </script>
 
 <RoomSections room="artifacts" {panels} />

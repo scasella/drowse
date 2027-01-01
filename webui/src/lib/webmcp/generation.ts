@@ -8,7 +8,7 @@ import { comparisonPending } from "../stores/ab.svelte";
 import { sessionState } from "../stores/session.svelte";
 import { castState, loomTree } from "../stores/loom.svelte";
 import { currentSteeringExpression } from "../stores/steering.svelte";
-import { ensureRuntimeChannel, onWsMessage } from "../stores/ws.svelte";
+import { attachedGeometryProbes, ensureRuntimeChannel, onWsMessage } from "../stores/ws.svelte";
 import { cancelPendingAction, drainNextPendingAction, isPendingBusy, pendingActions, reservePendingGeneration } from "../stores/pending.svelte";
 import type { ChatRole, SessionInfo, WSGenerateRequest, WSSampling, WSSubmitRequest } from "../types";
 import { normalizeSteeringPositions, type SteeringPositionSelection } from "../runtime/steeringPositions";
@@ -71,6 +71,15 @@ export function createGenerationTools(): AppTool[] {
     generationTool("drowse_start_generation", "Generate a chat turn",
       "Append text or continue from a fixed conversation node and return a job. Chat instructions are distinct from latent steering and role-header substitution. Settings are frozen when admitted; the job completes only after every sibling finalizes. Omit text to continue, or use_composer to submit the visible draft.",
       objectSchema({ ...commonFields,
+        reflexes: { type: "array", maxItems: 16, description: "One HTTP reply only. Use verify_pause followed by drowse_fork_token with the raw index and token ID. Automatic branching requires Python generate_with_reflex.",
+          items: objectSchema({
+            kind: { type: "string", enum: ["anti_collapse", "verify_pause"] },
+            probe: { type: "string" }, threshold: { type: "number" }, divergence_threshold: { type: "number" },
+            mu: { type: "number" }, sigma: { type: "number" },
+            window: { type: "integer" }, patience: { type: "integer" }, repetition_threshold: { type: "number" },
+            entropy_floor: { type: "number" }, pulse_temperature: { type: "number" },
+            action: { type: "string", enum: ["stop","pulse"] },
+          }, ["kind"]) },
         text: { type: "string", minLength: 1 },
         system_prompt: { type: ["string", "null"], description: "Instruction for this generation only; omitted uses the visible session default. Null clears it for this generation. The saved recipe preserves it for replay." },
         use_composer: { type: "boolean", description: "Use the actual visible draft and its authored/generated seats." },
@@ -207,6 +216,11 @@ function start(input: Record<string, unknown>, context: ToolContext, raw: boolea
     raw, n: generatedRole === null ? 1 : input.n as number | undefined ?? 1,
     ...(draft?.authoredThinking ? { authored_thinking: draft.authoredThinking } : {}),
   };
+  if (input.reflexes) {
+    if (!context.runtime?.compiler || generatedRole === null || payload.n !== 1)
+      throw new ToolError("UNAVAILABLE", "Reflexes need one HTTP generation.");
+    payload.reflexes = input.reflexes as WSSubmitRequest["reflexes"];
+  }
   if (conditions) {
     if (input.n !== undefined || input.steering !== undefined) {
       throw new ToolError("AMBIGUOUS_COMPARISON", "Comparisons use one generation and the steering expression of each condition");
@@ -296,6 +310,11 @@ function admit(input: Record<string, unknown>, context: ToolContext, kind: strin
               throw new ToolError("WORKSPACE_CHANGED", "The model, system prompt, cast or conversation changed while this request waited. Inspect the workspace before submitting a new request.");
             }
             const channel = await ensureRuntimeChannel();
+            // A queued job must not run without its explicitly requested pause.
+            if (payload.reflexes?.some(rule => rule.kind === "verify_pause" &&
+                (!rule.probe || !attachedGeometryProbes().includes(rule.probe)))) {
+              throw new ToolError("UNAVAILABLE", "Verify pause requires an attached geometry probe.");
+            }
             const systemPrompt = recovery.systemPrompts[index];
             try {
               if (!payload.raw && !(payload.type === "generate" && payload.fork_node_id)) payload.system_prompt = systemPrompt;

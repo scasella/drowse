@@ -105,7 +105,7 @@ def compute_manifold_node_stats(
     # old conservative 16 made a 107-node fit spend four successful forwards
     # merely climbing to the width that the same device had already shown it
     # could run.
-    active_batch = capture._CAPTURE_BATCH_MAX
+    active_batch = capture.capture_batch_limit(model)
     start = 0
     is_mps = getattr(device, "type", None) == "mps"
     while start < len(order):

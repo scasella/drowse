@@ -1,4 +1,4 @@
-import type { RuntimeCapabilityOperation, RuntimeClient, RuntimeProgressEvent } from "../runtime/contracts";
+import type { RuntimeMemoryService, RuntimeAdapterService, RuntimeCapabilityOperation, RuntimeClient, RuntimeProgressEvent } from "../runtime/contracts";
 import type {
   CreateDiscoverManifoldRequest, CreateManifoldFromTemplateRequest, CreateManifoldRequest,
   CreateTemplateRequest, ExtractRequest, FitManifoldRequest, GenerateManifoldRequest,
@@ -215,8 +215,161 @@ function tool(options: ToolOptions): AppTool {
   };
 }
 
+function memoryTools(): AppTool[] {
+  const indices: InputSchema = { type: "array", items: integer() };
+  const prompt = { anyOf: [text("Raw prompt"), indices] };
+  const action = (method: keyof RuntimeMemoryService, description: string, inputSchema: InputSchema,
+      run: (service: RuntimeMemoryService, body: Record<string, unknown>) => Promise<unknown>, edit = false) =>
+    tool({ name: "drowse_memory_" + method, group: "analysis", description, inputSchema,
+      services: ["memory." + method], readOnly: !edit, consequential: edit,
+      available: ctx => ctx.runtime?.memory ? null : "Working memory is unavailable.",
+      async execute(input, ctx) {
+        if (method !== "status") ctx.assertWorkspaceIdle?.();
+        delete input.request_id;
+        return run(runtime(ctx).memory!, input);
+      },
+    });
+  return [
+    action("status", "Read cache lineage, reuse counters and register activity.", objectSchema(), s => s.status()),
+    action("parity", "Compare cached and cold logits for independently encoded segments.",
+      objectSchema({ prompt_prefix: prompt, suffix: prompt, steering: text("Steering expression") }, ["prompt_prefix", "suffix"]),
+      (s, b) => s.parity(b as Parameters<typeof s.parity>[0])),
+    action("transplant", "Transplant a half-open token span and score at the final query, appending an optional cue.",
+      objectSchema({ donor_input: prompt, recipient_input: prompt, layers: indices, kv_heads: indices,
+        component: choices("pre_rope_K", "V", "full_KV", "deltanet_recurrent", "deltanet_conv", "factorial"),
+        span: { ...indices, minItems: 2, maxItems: 2 }, followers: integer(), write_mask_before: flag,
+        decision_cue_token: { anyOf: [integer(), text("Single token")] }, max_new_tokens: integer(1, 256) },
+        ["donor_input", "recipient_input"]), (s, b) => s.transplant(b as Parameters<typeof s.transplant>[0])),
+    action("attach", "Attach a prototype or a RegisterLoRA checkpoint from an upload or server path, optionally restoring state.",
+      objectSchema({ n_slots: { type: "integer", enum: [16, 32] }, safetensors_base64: text("Base64 state", 131072),
+        checkpoint_base64: text("Base64 checkpoint", 32000000), checkpoint_path: text("Server checkpoint path", 4096) }),
+      (s, b) => s.attach(b), true),
+    action("load_state", "Replace the attached sidecar's working memory with saved state.",
+      objectSchema({ safetensors_base64: text("Base64 state", 131072) }, ["safetensors_base64"]),
+      (s, b) => s.load_state(b as Parameters<typeof s.load_state>[0]), true),
+    action("detach", "Detach the session sidecar and discard unsaved state.", objectSchema(), s => s.detach(), true),
+    action("reset", "Clear both register banks.", objectSchema(), s => s.reset(), true),
+    action("export", "Read the register state as base64 safetensors.", objectSchema(), s => s.export()),
+  ];
+}
+
+function adapterTools(): AppTool[] {
+  const indices: InputSchema = { type: "array", items: integer() };
+  const matrix: InputSchema = { type: "array", items: { type: "array", items: number } };
+  const matrices = { anyOf: [matrix, { type: "object", additionalProperties: matrix }] };
+  const options = { scale: number, enabled: flag, layers: nullable(indices), sites: nullable(strings), positions: nullable(indices) };
+  const pair = { adapter_new: name, adapter_old: name };
+  function action(method: keyof RuntimeAdapterService, description: string, inputSchema: InputSchema,
+      run: (service: RuntimeAdapterService, body: Record<string, unknown>) => Promise<unknown>, edit = false) {
+    return tool({ name: "drowse_adapter_" + method, group: "artifacts", description, inputSchema,
+      services: ["adapters." + method], readOnly: !edit, consequential: edit,
+      available: ctx => ctx.runtime?.adapters ? null : "The adapter service is unavailable.",
+      async execute(input, ctx) {
+        if (method !== "list" && method !== "audit") ctx.assertWorkspaceIdle?.();
+        delete input.request_id;
+        const result = await run(runtime(ctx).adapters!, input);
+        if (edit) {
+          const { refreshAdapters } = await import("../stores/adapters.svelte");
+          await refreshAdapters().catch(() => undefined);
+        }
+        return result;
+      },
+    });
+  }
+  return [
+    action("list", "List server LoRAs, enabled sites, scales and hashes.", objectSchema(), s => s.list()),
+    action("load", "Mount a server-local PEFT folder or MLX file for future generations.",
+      objectSchema({ path: text("Server path"), name, mlx_scale: number, ...options }, ["path"]),
+      (s, b) => s.load(b as Parameters<typeof s.load>[0]), true),
+    action("update", "Change a loaded LoRA. Null filters restore all sites, layers or positions.",
+      objectSchema({ name, ...options }, ["name"]), (s, { name, ...opts }) => s.update(String(name), opts), true),
+    action("unload", "Detach a LoRA from the server.", objectSchema({ name }, ["name"]), (s, b) => s.unload(String(b.name)), true),
+    action("audit", "Audit effective weights and pairwise cosines on CPU.", objectSchema({ names: strings }), (s, b) => s.audit(b)),
+    action("compare", "Generate paired raw completions from base or A versus B with a common seed.",
+      objectSchema({ ...pair, prompt: text("Raw prompt"), seed: integer(), max_tokens: integer(1) }, ["adapter_new", "prompt"]),
+      (s, b) => s.compare(b as Parameters<typeof s.compare>[0])),
+    action("collide", "Scan aligned token KL or preview a reversible repair. Set stack false for A versus B.",
+      objectSchema({ ...pair, texts: strings, top_k: integer(1), stack: flag, sites: strings, protected_basis_V: matrices,
+        collision_positions: indices, mode: choices("mask_positions", "site_filter", "input_nullspace", "shift_centroid") },
+        ["adapter_new", "texts"]), (s, b) => s.collide(b as Parameters<typeof s.collide>[0])),
+    action("leakage", "Measure basis, held-out and functional leakage plus cascade amplification.",
+      objectSchema({ adapter_name: name, protected_basis_V: matrices, heldout_activations_X: matrices, texts: strings },
+        ["adapter_name", "protected_basis_V", "heldout_activations_X"]), (s, b) => s.leakage(b as Parameters<typeof s.leakage>[0])),
+  ];
+}
+
+function platonicTools(): AppTool[] {
+  const available = (ctx: ToolContext) => ctx.runtime?.mode === "http" && ctx.runtime.platonic
+    ? null : "Connect to the HTTP runtime for model transfer.";
+  const contrast = objectSchema({ prompt: text("User prompt"), positive: text("Positive completion"),
+    negative: text("Negative completion"), direction: nullable({ type: "integer", enum: [-1, 1] }) }, ["prompt"]);
+  const probes = { type: "array", minItems: 1, maxItems: 128, items: contrast };
+  const sign = { type: "integer", enum: [-1, 0, 1] };
+  const signature = objectSchema({ source_model_id: text("Source model"), n_layers: integer(1), probe_prompts: probes,
+    effect_sign: sign, units: { type: "array", items: objectSchema({
+      unit: name, kind: choices("head", "ov"), relative_depth: number,
+      profile: { type: "array", items: number }, top_probe_indices: { type: "array", items: integer() }, effect_sign: sign,
+    }, ["unit", "kind", "relative_depth", "profile", "effect_sign"]) } },
+    ["source_model_id", "n_layers", "probe_prompts", "units", "effect_sign"]);
+  return [
+    tool({ name: "drowse_export_anchors", group: "artifacts", services: ["platonic.exportAnchors"], available, readOnly: true,
+      description: "Return an installed fitted pack with portable anchors as a base64 .drowse archive.",
+      inputSchema: objectSchema({ name, anchor_prompts: strings }, ["name"]),
+      execute(input, ctx) { ctx.assertWorkspaceIdle?.(); return runtime(ctx).platonic!.exportAnchors(request(input)); } }),
+    tool({ name: "drowse_platonic_transfer", group: "artifacts", services: ["platonic.transfer"], available, consequential: true,
+      description: "Score held-out anchors for an installed pack. Set save to publish a transferred variant.",
+      inputSchema: objectSchema({ name, save: flag, seed: integer(), n_nulls: integer(1, 9999) }, ["name"]),
+      async execute(input, ctx) {
+        ctx.assertWorkspaceIdle?.();
+        const result = await runtime(ctx).platonic!.transfer(request(input));
+        if (result.saved_variant) await reconcile(ctx, "artifacts");
+        return result;
+      } }),
+    tool({ name: "drowse_export_circuit", group: "instruments", services: ["platonic.exportCircuit"], available, readOnly: true,
+      description: "Extract a portable signature of attention heads and gated OV neurons on probe prompts.",
+      inputSchema: objectSchema({ units: strings, probe_prompts: { ...probes, items: { anyOf: [text("Yes/no probe"), contrast] } } },
+        ["units", "probe_prompts"]),
+      execute(input, ctx) { ctx.assertWorkspaceIdle?.(); return runtime(ctx).platonic!.exportCircuit(request(input)); } }),
+    tool({ name: "drowse_transfer_circuit", group: "instruments", services: ["platonic.transferCircuit"], available, readOnly: true,
+      description: "Match a signature on the loaded model and test joint mean ablation against random circuits.",
+      inputSchema: objectSchema({ signature, contrast_items: probes, seed: integer(),
+        n_null_circuits: integer(1, 99), depth_tolerance: integer() }, ["signature", "contrast_items"]),
+      execute(input, ctx) { ctx.assertWorkspaceIdle?.(); return runtime(ctx).platonic!.transferCircuit(request(input)); } }),
+  ];
+}
+
 export function createServiceTools(): AppTool[] {
   return [
+    ...memoryTools(),
+    ...platonicTools(),
+    ...adapterTools(),
+    tool({ name: "drowse_compile_probe", group: "artifacts", services: ["compiler.distill"], readOnly: true,
+      available: ctx => ctx.runtime?.compiler ? null : "This runtime cannot distill probes.",
+      description: "Fit a scanner and compact coordinate rule from a geometry teacher. Returns held-out metrics, saturation and source.",
+      inputSchema: objectSchema({ selector: name, domain: choices("auto", "code", "trace", "prose"),
+        layer_band: choices("all", "middle", "late"),
+        layers: { type: "array", items: integer(), minItems: 1, maxItems: 256 },
+        texts: { type: "array", items: text("Document", 65536), minItems: 4, maxItems: 2048 },
+        labels: { type: "array", items: integer(0, 1), minItems: 4, maxItems: 2048 }, seed: integer(), holdout_frac: number,
+        max_weights: integer(1, 256), fidelity_threshold: number }, ["selector", "texts"]),
+      execute(input, ctx) {
+        ctx.assertWorkspaceIdle?.();
+        return runtime(ctx).compiler!.distill(request(input));
+      } }),
+    tool({ name: "drowse_backfill_probe", group: "analysis", services: ["compiler.backfill"], consequential: true,
+      available: ctx => ctx.runtime?.compiler ? null : "Probe backfill unavailable.",
+      description: "Replay an attached geometry probe on recent Loom turns and update their saved readings.",
+      inputSchema: objectSchema({ name, leaf_node_id: name, max_nodes: integer(1, 128) }, ["name"]),
+      execute(input, ctx) {
+        ctx.assertWorkspaceIdle?.();
+        return runtime(ctx).compiler!.backfill(input.name as string, request(input, ["name"]));
+      } }),
+    tool({ name: "drowse_probe_divergence", group: "analysis", services: ["compiler.divergence"], readOnly: true,
+      available: ctx => ctx.runtime?.compiler ? null : "Divergence unavailable.",
+      description: "Compare visible token probabilities with an oriented probe. Returns half-open spans, not truth labels.",
+      inputSchema: objectSchema({ node_id: name, probe_name: name, mu: number, sigma: number,
+        conf_floor: number, doubt_ceiling: number, p_token: { type: "array", items: nullable(number) } }, ["node_id", "probe_name"]),
+      execute: (input, ctx) => runtime(ctx).compiler!.divergence(request(input)) }),
     tool({ name: "drowse_list_sessions", group: "models", services: ["sessions.list"], surfaces: ["session_admin"], readOnly: true,
       description: "List the server's session inventory with model and device details. This dashboard targets the default session; this action does not switch sessions or return credentials.",
       inputSchema: objectSchema(pagination), execute: async (input, context) => page((await runtime(context).sessions.list()).sessions.map((item) => ({ id: item.id, model_id: item.model_id, device: item.device, dtype: item.dtype, created: item.created, profiles: item.profiles.length, probes: item.probes.length, history_length: item.history_length })), input) }),

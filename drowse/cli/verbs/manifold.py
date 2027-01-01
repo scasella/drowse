@@ -8,6 +8,7 @@ inspection verbs (``compare`` / ``why``) all live here.
 from __future__ import annotations
 
 import argparse
+import json
 import statistics
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
@@ -18,7 +19,7 @@ from drowse.cli.context import (
     split_ref, user_errors,
 )
 from drowse.cli.spec import (
-    DESCRIPTION, FORCE, JSON, MODEL_LOAD, MODEL_OPT, MODEL_REQ, NO_DLS, VERBOSE,
+    DESCRIPTION, FORCE, JSON, MODEL, MODEL_LOAD, MODEL_OPT, MODEL_REQ, NO_DLS, VERBOSE,
     OneOf, Verb, arg, layers_arg, positive_int, smoothing,
 )
 
@@ -303,6 +304,24 @@ def run_merge(args: argparse.Namespace) -> None:
         )
     print(f"Merged manifold written to {dst}")
     note(f"  -> run `drowse manifold fit {target_ns}/{target_name} -m MODEL` to fit")
+
+
+def run_platonic_transfer(args: argparse.Namespace) -> None:
+    from drowse.fit.platonic import transfer_pack
+
+    source = args.archive_or_name
+    if source.lower().endswith(".drowse"):
+        source = Path(source).expanduser()
+        if not source.is_file():
+            raise CliError(f"Archive {source} not found", exit_code=1)
+    with open_session(args) as session:
+        report = transfer_pack(session, source, n_nulls=args.n_nulls, seed=args.seed, save=args.save)
+    if args.json_output:
+        emit_json(report)
+    else:
+        print(f"{report['verdict']}  reality score {report['reality_score']:.4f}  p={report['p_value']:.4g}")
+        if args.save:
+            print(f"Saved {report['saved_variant']}")
 
 
 def run_transfer(args: argparse.Namespace) -> None:
@@ -685,11 +704,41 @@ def run_why(args: argparse.Namespace) -> None:
 
 _DISCOVER = "Discover-mode override"
 
+def run_compile(args: argparse.Namespace) -> None:
+    from drowse.compile_out import compile_probe_out, emit
+
+    try:
+        data = Path(args.texts).read_text(encoding="utf-8")
+        texts = (json.loads(data) if data.lstrip().startswith("[")
+                 else [line for line in data.splitlines() if line.strip()])
+    except (OSError, ValueError) as exc:
+        raise CliError(f"Cannot read corpus {args.texts}: {exc}") from exc
+    if not isinstance(texts, list) or len(texts) < 4 or not all(isinstance(t, str) and t.strip() for t in texts):
+        raise CliError("Supply four or more nonempty documents as lines or a JSON string array")
+    with open_session(args) as session:
+        report = compile_probe_out(session, args.selector, texts, domain=args.domain, layer_band=args.layer_band)
+    emit(report, args.out_dir)
+    if args.json_output:
+        emit_json(report.to_dict())
+    else:
+        print(f"Teacher AUROC {report.teacher_auroc} · {len(report.heldout_indices)} held out")
+        for label, rule in (("Scanner", report.tier1), ("Coordinate rule (encoder excluded)", report.tier2)):
+            print(f"{label}  AUROC {rule.heldout_auroc}  R² {rule.heldout_r2}  {rule.microseconds_per_doc:.2f} µs/doc")
+        print(report.boundary)
+        print(f"Wrote scanner.py, scanner.mjs and guard.json to {args.out_dir}")
+
+
 GROUP = Verb(
     "manifold",
-    "Manifold compute (extract/generate/from-template/fit/bake/merge/transfer/compare/why)",
+    "Manifold compute (extract/generate/from-template/fit/bake/merge/transfer/platonic-transfer/compare/why/compile)",
     description="Steering-vector / manifold authoring, fitting, and analysis.",
     verbs=(
+        Verb("compile", "Distill a fitted geometry probe into portable scanners", run=run_compile,
+             args=(MODEL, arg("selector"), arg("--texts", required=True, metavar="FILE",
+                   help="One document per line or a JSON array of strings"),
+                   arg("--domain", choices=("auto", "code", "trace", "prose"), default="auto"),
+                   arg("--layer-band", choices=("all", "middle", "late"), default="all"),
+                   arg("--out-dir", default="compiled-probe"), MODEL_LOAD, JSON)),
         Verb(
             "extract", "Extract a steering vector (a 2-node flat manifold)",
             run=run_extract,
@@ -840,6 +889,13 @@ GROUP = Verb(
                     help="Merged fit_mode (default: the sources' shared mode)"),
                 FORCE.but(help="Overwrite an existing manifold folder"),
             ),
+        ),
+        Verb(
+            "platonic-transfer", "Align portable anchors and test held-out reality",
+            run=run_platonic_transfer,
+            args=(arg("archive_or_name"), MODEL_REQ, MODEL_LOAD, JSON,
+                  arg("--n-nulls", type=positive_int, default=99), arg("--seed", type=int, default=0),
+                  arg("--save", action="store_true")),
         ),
         Verb(
             "transfer", "Transfer a manifold to another model via Procrustes",

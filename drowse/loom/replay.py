@@ -31,7 +31,7 @@ import torch
 import torch.nn as nn
 
 from drowse.base.exclusive import ExclusiveGuard
-from drowse.errors import SteeringCompositionError
+from drowse.errors import RequestError, SteeringCompositionError
 from drowse.generation.sampling import INHERIT_SYSTEM_PROMPT
 from drowse.loom.ops import (
     PromptAnchor,
@@ -124,10 +124,12 @@ class _ReplayStop(BaseException):
     """The last block ran: the replay needs nothing after it."""
 
 
-def _forward(model: nn.Module, ids: torch.Tensor) -> None:
+def _forward(model: nn.Module, ids: torch.Tensor) -> Any:
+    keep = logits_keep_kwarg(model)
+    kwargs = {keep: 1} if keep is not None else {}
     try:
         with torch.inference_mode():
-            model(input_ids=ids, use_cache=False)
+            return model(input_ids=ids, use_cache=False, **kwargs)
     except _ReplayStop:
         pass
 
@@ -261,8 +263,9 @@ def drive_segments(
     segments: Sequence[ReplaySegment],
     steering: "SteeringManager | None",
     window: ReplayWindow,
-) -> None:
+) -> Any:
     """Run ``ids`` through ``segments``, keeping ``window`` on the running one.
+    Return the last model output unless a capture tap stopped the forward.
 
     The one rest-state segment (every trigger fires everywhere) is one
     cacheless forward, the steering untouched.  Otherwise each segment, a
@@ -275,8 +278,7 @@ def drive_segments(
     if len(segments) == 1 and not segments[0].prefill:
         segment = segments[0]
         window.start, window.stop, window.final = segment.start, segment.stop, True
-        _forward(model, ids[:, segment.start:segment.stop])
-        return
+        return _forward(model, ids[:, segment.start:segment.stop])
     if steering is None:
         raise ValueError("a segmented replay needs the steering manager")
     keep = logits_keep_kwarg(model)
@@ -312,10 +314,12 @@ def drive_segments(
                     raise RuntimeError(
                         "the model returned no KV cache; a segmented replay runs on one"
                     )
-                del out
                 # The decode loop scores the gates after each forward for the
                 # next one; ``gen_step`` is the step identity it threads.
                 scores = segment.gate(segment.gen_step) if segment.gate is not None else {}
+                if window.final:
+                    return out
+                del out
     finally:
         steering.reset()
 
@@ -340,8 +344,22 @@ def capture_pooled(
     capture_layers = [int(idx) for idx in layer_indices]
     if not capture_layers:
         raise ValueError("layer_indices must select at least one layer")
-    terminal = max(capture_layers)
     pool = int(pool_index)
+    raw_model = getattr(model, "_orig_mod", model)
+    if steering is None and len(segments) == 1 and not segments[0].prefill:
+        segment = segments[0]
+        capture = getattr(raw_model, "capture_pooled", None)
+        if callable(capture) and segment.start <= pool < segment.stop:
+            with torch.inference_mode():
+                pooled = capture(
+                    ids[:, segment.start:segment.stop],
+                    layer_indices=capture_layers,
+                    pool_index=pool - segment.start,
+                )
+            if isinstance(pooled, dict):
+                return pooled
+
+    terminal = max(capture_layers)
     window = ReplayWindow()
     captured: dict[int, torch.Tensor] = {}
 
@@ -357,7 +375,7 @@ def capture_pooled(
 
     handles = [layers[idx].register_forward_hook(hook_for(idx)) for idx in capture_layers]
     try:
-        drive_segments(getattr(model, "_orig_mod", model), ids, segments, steering, window)
+        drive_segments(raw_model, ids, segments, steering, window)
     finally:
         for handle in handles:
             handle.remove()
@@ -423,6 +441,49 @@ class TokenReplayer:
             can_think=bool(self._traits.supports_thinking),
             ends_prompt=forward.ends_prompt, gate=forward.gate,
         )
+
+    def next_logits(self, forward: ReplayForward, model: nn.Module) -> torch.Tensor:
+        """Replay the prefix once, splitting only where steering changes."""
+        out = drive_segments(
+            getattr(model, "_orig_mod", model), forward.ids, self.segments(forward), self._steering, ReplayWindow()
+        )
+        return out.logits[0, -1]
+
+    def capture_rows(
+        self, forward: ReplayForward, model: nn.Module, layers: nn.ModuleList,
+        selected: Sequence[int],
+    ) -> dict[int, torch.Tensor]:
+        """Capture the producing rows of a whole turn in one segmented replay.
+
+        Keep only the requested turn, dropping all earlier prompt rows. Called
+        inside forward() so the recorded steering and gate reads are active.
+        """
+        if not selected:
+            raise RequestError("Select at least one layer for replay capture")
+        window = ReplayWindow()
+        blocks: dict[int, list[torch.Tensor]] = {layer: [] for layer in selected}
+        terminal = max(selected)
+        spans = forward.spans()
+
+        def hook_for(layer: int) -> Callable[..., None]:
+            def hook(_module: nn.Module, _args: Any, output: Any) -> None:
+                hidden = output if isinstance(output, torch.Tensor) else output[0]
+                for first, stop, at in spans:
+                    lo, hi = max(at, window.start), min(at + stop - first, window.stop)
+                    if lo < hi:
+                        blocks[layer].append(hidden[0, lo-window.start:hi-window.start].clone())
+                if window.final and layer == terminal:
+                    raise _ReplayStop()
+            return hook
+
+        handles = [layers[i].register_forward_hook(hook_for(i)) for i in selected]
+        try:
+            drive_segments(getattr(model, "_orig_mod", model), forward.ids,
+                           self.segments(forward), self._steering, window)
+        finally:
+            for handle in handles:
+                handle.remove()
+        return {i: torch.cat(parts).float() for i, parts in blocks.items() if parts}
 
     def __call__(
         self,

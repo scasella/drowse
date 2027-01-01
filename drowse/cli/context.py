@@ -194,6 +194,12 @@ def open_session(
 
     tail = ", ".join(filter(None, (args.quantize, args.dtype)))
     note(f"Loading model: {args.model}{f' ({tail})' if tail else ''}")
+    backend_kwargs: dict[str, Any] = {}
+    if getattr(args, "backend", "torch") == "mlx":
+        backend_kwargs["backend"] = "mlx"
+    if getattr(args, "kv_policy", None) == "gt-kv-4bit":
+        from drowse.backends.gtkv import GTKVPolicy
+        backend_kwargs["kv_policy"] = GTKVPolicy()
     session = DrowseSession.from_pretrained(
         args.model,
         device=args.device,
@@ -207,6 +213,7 @@ def open_session(
         cuda_graphs=getattr(args, "cuda_graphs", False),
         return_top_k=getattr(args, "top_k_alts", None) or 0,
         on_progress=progress,
+        **backend_kwargs,
     )
     with session:
         apply_generation_defaults(session, args)

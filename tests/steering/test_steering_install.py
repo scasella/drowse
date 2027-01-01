@@ -69,6 +69,15 @@ def _zero(buffers: dict[int, torch.Tensor]) -> bool:
     return all(not bool(buf.any()) for buf in buffers.values())
 
 
+@pytest.mark.parametrize("compiled", [False, True])
+def test_active_during_steering_scope(compiled: bool) -> None:
+    session, _ = _session(compiled=compiled)
+    assert not session.manager.is_active
+    with session.steering("0.5 a"):
+        assert session.manager.is_active
+    assert not session.manager.is_active
+
+
 def test_exited_scope_zeroes_the_compiled_offsets() -> None:
     """A scope exited outside any generation must not keep steering.
 

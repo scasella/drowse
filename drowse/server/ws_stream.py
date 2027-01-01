@@ -545,6 +545,8 @@ def _normalize_submit(
             role=submit.authored_role,
             thinking=submit.authored_thinking,
         )
+    if submit.reflexes and (submit.generated_role is None or submit.n != 1):
+        raise _WSRequestError("Reflexes require one generated reply")
     if submit.generated_role is None and authored is None:
         raise _WSRequestError("submit requires text or generated_role")
 
@@ -569,6 +571,7 @@ def _normalize_submit(
             steering=submit.steering,
             sampling=submit.sampling,
             thinking=submit.thinking,
+            reflexes=submit.reflexes,
             **cast(dict[str, Any], {"system_prompt": submit.system_prompt} if "system_prompt" in submit.model_fields_set else {}),
             stateless=False,
             raw=submit.raw,
@@ -934,6 +937,8 @@ async def _ws_stream_generation(
                                 "on_token": _on_token,
                                 "parent_node_id": effective_parent,
                             }
+                            if msg.reflexes:
+                                gen_kwargs["reflexes"] = msg.reflexes
                             if "system_prompt" in msg.model_fields_set:
                                 gen_kwargs["system_prompt"] = msg.system_prompt
                             if _recipe_override is not None:
@@ -1031,6 +1036,9 @@ async def _ws_stream_generation(
             # the loom node records the same reason; a stop that raced the
             # reply's own end leaves its natural reason.
             result_json = result_to_json(result)
+            for event in result.reflex_events:
+                if event["action"] == "reflex_pause":
+                    await send_json({"type": "reflex_pause", **event, "node_id": current_node_holder[0]})
             # The aggregate-scope measurements envelope the engine built at
             # finalize, per sibling.
             if result.measurements:

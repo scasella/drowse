@@ -18,6 +18,8 @@ export const HIGHLIGHT_SAT = 0.5;
  *  reserves the namespace without colliding. */
 export const SURPRISE_TARGET = "__surprise__";
 export const PROBABILITY_TARGET = "__probability__";
+export const COLLISION_TARGET = "__collision__";
+export const DIVERGENCE_TARGET = "__divergence__";
 export const ENTROPY_TARGET = "__entropy__";
 
 /** Split a highlight target into its base probe name and coordinate axis.
@@ -149,6 +151,8 @@ export function highlightHue(target: string | null): TintHue {
   if (
     target === SURPRISE_TARGET ||
     target === PROBABILITY_TARGET ||
+    target === COLLISION_TARGET ||
+    target === DIVERGENCE_TARGET ||
     target === ENTROPY_TARGET ||
     target?.startsWith("jlens/")
   ) {

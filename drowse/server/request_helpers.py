@@ -28,7 +28,16 @@ class InvalidSamplingError(RequestError):
 def validate_logit_bias(sampling: SamplingConfig | None, session: DrowseSession) -> None:
     if sampling is None or not sampling.logit_bias:
         return
-    vocabulary_size = get_unembedding(cast("PreTrainedModel", session.model)).shape[0]
+    model = session.model
+    if callable(getattr(model, "get_output_embeddings", None)):
+        try:
+            vocabulary_size = get_unembedding(cast("PreTrainedModel", model)).shape[0]
+        except (ValueError, AttributeError, IndexError) as exc:
+            raise InvalidSamplingError("Cannot validate logit_bias without a model vocabulary size") from exc
+    else:
+        vocabulary_size = getattr(getattr(model, "config", None), "vocab_size", None)
+    if type(vocabulary_size) is not int or vocabulary_size <= 0:
+        raise InvalidSamplingError("Cannot validate logit_bias without a model vocabulary size")
     if any(token_id < 0 or token_id >= vocabulary_size for token_id in sampling.logit_bias):
         raise InvalidSamplingError(f"logit_bias token IDs must be between 0 and {vocabulary_size - 1}")
 

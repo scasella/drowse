@@ -1,4 +1,9 @@
 import {
+  apiMemory,
+  apiSubstrates,
+  apiCompiler,
+  apiPlatonic,
+  apiAdapters,
   apiExtractStream,
   apiInstruments,
   apiManifoldFitStream,
@@ -9,6 +14,8 @@ import {
   apiProfiles,
   apiSessions,
   apiTemplates,
+  apiVerify,
+  apiWitness,
   apiTree,
   connectWs,
   getOperationReceipt,
@@ -233,6 +240,13 @@ export class HttpRuntimeClient implements RuntimeClient {
   readonly probes = apiProbes;
   readonly manifolds = manifolds;
   readonly templates = apiTemplates;
+  readonly memory = apiMemory;
+  readonly substrates = apiSubstrates;
+  readonly compiler = apiCompiler;
+  readonly platonic = apiPlatonic;
+  readonly adapters = apiAdapters;
+  readonly verify = apiVerify;
+  readonly witness = apiWitness;
   readonly tree = apiTree;
   readonly instruments = instruments;
   readonly events: RuntimeEventChannel = new HttpRuntimeEventChannel();

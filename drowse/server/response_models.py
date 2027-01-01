@@ -36,7 +36,8 @@ from typing import Any, Literal
 from pydantic import ConfigDict
 from typing_extensions import NotRequired, TypedDict
 
-from drowse.generation.results import FinishReason
+from drowse.adapters.runtime import AdapterInfo
+from drowse.generation.results import FinishReasonValue
 from drowse.readout.measurements import Measurements
 
 #: Response-model config for shapes whose payload is produced outside this
@@ -283,6 +284,7 @@ class RecipeJSON(TypedDict):
     system_prompt: NotRequired[str | None]
     # Browser-only receipt extension. The Python tree loader rejects it rather
     # than replaying position-limited steering as an unrestricted expression.
+    adapters: NotRequired[list[AdapterInfo]]
     position_spans: NotRequired[list[tuple[int, int]]]
 
 
@@ -329,7 +331,7 @@ class LoomNodeJSON(TypedDict):
     aggregate_readings: dict[str, float]
     aggregate_measurements: Measurements | None
     applied_steering: str | None
-    finish_reason: FinishReason | None
+    finish_reason: FinishReasonValue | None
     starred: bool
     notes: str
     created_at: float
@@ -706,6 +708,7 @@ class ManifoldInfo(TypedDict):
     hyperparams: dict[str, Any]
     fitted_models: list[str]
     tensor_variants: dict[str, list[str]]
+    portable_anchors: NotRequired[bool]
     fitted_for_session: bool
     stale: bool
     resolved_fit_mode: str | None
@@ -1332,3 +1335,157 @@ class UnitCatalogJSON(TypedDict):
     credit: str | None
     reason: str | None
     binding: UnitCatalogBindingJSON | None
+
+
+class EnvelopePointJSON(TypedDict):
+    alpha: float
+    mean_kl: float | None
+    repetition_rate: float
+    mean_entropy: float | None
+    perplexity: float | None
+    target_shift: float | None
+    naturalness_dist: float | None
+    zone: Literal["safe", "caution", "collapse"]
+
+
+class StabilityEnvelopeJSON(TypedDict):
+    result_id: NotRequired[str]
+    selector: str
+    points: list[EnvelopePointJSON]
+    safe_max_alpha: float | None
+    caution_max_alpha: float | None
+    collapse_alpha: float | None
+
+
+class NullArenaJSON(TypedDict):
+    result_id: NotRequired[str]
+    selector: str
+    alpha: float
+    seed: int
+    target_delta: float
+    null_deltas: list[float]
+    null_mean: float
+    null_p95: float
+    null_max: float
+    p_value: float
+    percentile: float
+    verdict: Literal["VERIFIED_CAUSAL", "BORDERLINE", "INDISTINGUISHABLE_FROM_NULL"]
+
+
+class CrossedS4JSON(TypedDict):
+    result_id: NotRequired[str]
+    protocol: Literal["crossed_s4"]
+    n_items: int
+    recall: float
+    s4: float
+    s2_dir0: float
+    s2_dir1: float
+    foil_margin: float
+    clause_bias_warning: bool
+
+
+class MultiFoilJSON(TypedDict):
+    result_id: NotRequired[str]
+    protocol: Literal["multi_foil"]
+    n_items: int
+    n_families: int
+    recall: float
+    delta_specific: float
+    ungated_specificity: float
+    ci95: list[float]
+    p_value: float
+
+
+class WitnessSealJSON(TypedDict):
+    bundle_sha256: str
+    filename: str
+    protocol: str
+
+
+class AuditTicketJSON(TypedDict):
+    audit_id: str
+    bundle_sha256: str
+    workspace_revision: int | None
+    read_only: bool
+
+
+class WitnessVerificationJSON(TypedDict):
+    status: str
+    tamper_detected: bool
+    discrepancies: int
+    findings: list[str]
+    summary: dict[str, Any]
+    predicates: dict[str, bool]
+
+
+class WitnessReplayJSON(TypedDict):
+    total: int
+    exact_matches: int
+    exact_match_rate: float
+    max_logprob_drift: float
+    max_logit_drift: float | None
+    max_metric_drift: float
+
+
+class AttestationJSON(TypedDict):
+    auditor_id: str
+    model: str
+    verdict: Literal["APPROVED","VETOED"]
+    findings: list[str]
+    bundle_sha256: str
+    timestamp_utc: str
+    algorithm: str
+    signature: str
+
+
+class ModelXRayJSON(TypedDict):
+    model_id: str
+    seed: int
+    checks: dict[str, Any]
+    loaded_model_fingerprint: str | None
+    model_source_fingerprint: str | None
+    result_id: str
+
+
+class AdapterList(TypedDict):
+    adapters: list[AdapterInfo]
+
+
+class AdapterComparison(TypedDict):
+    left: str
+    right: str
+
+
+class CompiledRule(TypedDict):
+    bias: float
+    weights: dict[str, float]
+    heldout_r2: float | None
+    heldout_spearman: float | None
+    heldout_teacher_auroc: float | None
+    heldout_auroc: float | None
+    microseconds_per_doc: float
+    speedup_vs_teacher: float
+
+
+class CompileResponse(TypedDict):
+    format_version: int
+    model: str
+    selector: str
+    domain: str
+    seed: int
+    train_count: int
+    heldout_indices: list[int]
+    label_source: str
+    teacher_auroc: float | None
+    teacher_microseconds_per_doc: float
+    layers: list[int]
+    tier1: CompiledRule
+    tier2: CompiledRule
+    tier2_input: str
+    fidelity_threshold: float
+    fidelity_metric: str
+    fidelity: float | None
+    tier1_saturated: bool
+    boundary: str
+    sha256: str
+    sources: dict[str, str]

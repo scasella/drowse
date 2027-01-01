@@ -1,4 +1,4 @@
-"""The declarative verb table: nine groups, dispatch, help, short flags.
+"""The declarative verb table: twelve groups, dispatch, help, short flags.
 
 Parser *behavior* only — what a runner does with its namespace is tested in
 ``test_cli_flags`` / ``test_cli_manifold``.
@@ -37,15 +37,15 @@ def _all_paths() -> list[tuple[str, ...]]:
     return out
 
 
-def test_exactly_nine_top_level_verbs() -> None:
+def test_top_level_verbs() -> None:
     assert set(_subparsers(build_parser())) == {
-        "serve", "manifold", "pack", "config", "experiment", "template", "lens", "sae", "unit",
+        "serve", "manifold", "pack", "config", "experiment", "template", "lens", "sae", "unit", "witness", "adapter", "memory",
     }
 
 
 def test_the_unit_group() -> None:
     assert set(_subparsers(_parser_at(["unit"]))) == {
-        "read", "top", "find", "stats", "fetch", "ls", "rm",
+        "read", "top", "find", "stats", "fetch", "ls", "rm", "transfer-circuit",
     }
 
 
@@ -79,7 +79,7 @@ def test_short_flags_keep_one_meaning_tree_wide() -> None:
 
 @pytest.mark.parametrize("argv", [
     [], ["manifold"], ["pack"], ["pack", "export"], ["template"], ["lens"],
-    ["sae"], ["experiment"], ["experiment", "transcript"], ["config"], ["unit"],
+    ["sae"], ["experiment"], ["experiment", "transcript"], ["config"], ["unit"], ["witness"], ["adapter"],
 ])
 def test_bare_group_prints_its_help_and_exits_zero(
     argv: list[str], capsys: pytest.CaptureFixture[str],

@@ -87,15 +87,18 @@ return results without touching the tree.
 Model-bound artifacts key on `model_source_fingerprint` (metadata only, so
 weight-free preflights prove a repeat is a no-op without loading weights) or
 `loaded_model_fingerprint` (the live weights, which fitted tensors bind).
-Hashes decide **staleness and cache hits**, never integrity. A fitted manifold
-is reused only when its `nodes_sha256` (everything authored: labels, corpora,
+Fit hashes decide **staleness and cache hits**. Witness bundles have a
+separate integrity check (§13.2). Reusing a fit requires matching
+`nodes_sha256` (everything authored, including labels, corpora,
 roles, kinds, coordinates, hyperparameters, the resolved template),
 `capture_sha256` (the rendered token ids and pool positions, bound to the
 model fingerprint; drowse-core computes it, so the browser's fits agree), model
-fingerprint and `MANIFOLD_FIT_POLICY_VERSION` all match; the registry
-recomputes `capture_sha256` on every load, so rendering must stay
-deterministic. Lenses key on corpus digests and `lens_identity`; provider
-bindings pin commits. Readers require the fields they use and ignore the rest,
+fingerprint and `MANIFOLD_FIT_POLICY_VERSION`. The registry
+recomputes `capture_sha256` on ordinary fitted loads, so rendering must stay
+deterministic. Baked and transferred variants have no target capture to
+repeat. A transfer requires `manifold_procrustes_transfer` provenance.
+Lenses key on corpus digests and `lens_identity`. Provider bindings pin
+commits. Readers require the fields they use and ignore the rest,
 so dropping a field never strands a file, and derived caches recompute rather
 than migrate.
 
@@ -398,8 +401,10 @@ reply node a failure left empty.
 Per-token logprobs describe the sampler's distribution; completion scoring
 reads the raw one. Routing follows what the hooks can promise. The unsteered
 **prefix cache** is reused only when no active term steers the prefill and
-the call needs neither hidden states nor thinking. **StaticCache** runs when
-every steered layer is the static single-affine fast path. The **compiled
+the call needs no hidden states, thinking, reflexes or register sidecar.
+The lineage must match (§13.4). Active adapters and register sidecars
+require eager execution and exclude **StaticCache**. Static reuse also
+requires an eligible runtime and static steering. The **compiled
 module** runs only when the live hook topology matches the traced one
 (steering absent, or a static pure push written into the persistent offset
 buffers); anything else runs eager rather than retracing.
@@ -449,8 +454,8 @@ token mask, and every surface names the source it used.
 
 A Hub pack is a `drowse-manifold`-tagged model repo holding one root
 `.drowse` (`store/archive.py`): a narrow ZIP transport for one manifold
-closure and its template, never weights, lenses, SAEs or caches; drowse.ai
-shares the convention.
+closure and its template. Version 2 adds portable anchor readings (§13.6).
+Model weights, lenses, SAEs and caches stay outside the archive.
 
 Cross-model transfer (`geometry/procrustes.py`, `geometry/transfer.py`) fits a
 per-layer affine alignment from shared neutral activations, maps means as
@@ -463,7 +468,115 @@ coordinate system. A 2-node flat fit exports as a llama.cpp control-vector
 GGUF, each layer's write row scaled to Mahalanobis norm `share_L`, which
 approximates drowse's injection.
 
-## 13. Concurrency and consistency
+## 13. Research suite
+
+### 13.1 Phase 1 · Verification
+
+[Verification](drowse/verify/AGENTS.md) measures three different properties.
+A stability envelope generates at each α, then replays the same token IDs
+under the push and the baseline. The KL direction is steered to base.
+KL, repetition and entropy are token-weighted. The safe range starts at
+zero and stops extending at the first caution or collapse.
+
+The null arena compares signed lift over one baseline with seeded writes
+of the same per-layer Mahalanobis norm. It draws within a multi-axis fit
+or, for a single direction, in the neutral span orthogonal to the target.
+Ties count against the target. Crossed S4 crosses rule order and destination
+assignment after a recall check. Multi-Foil rotates the conflicting value
+and resamples whole entity families for uncertainty.
+
+### 13.2 Phase 2 · Witnesses
+
+[Witness capture](drowse/witness/AGENTS.md) records the inputs to a
+reduction. A sealed bundle carries receipts, the lowered programs, a split
+lockbox, claims and a manifest inventory. Offline verification checks member
+digests and split isolation, recomputes the summary from receipts, then
+evaluates each predicate. A false predicate (`FAIL_CLAIM`) can coexist
+with faithful measurements. Both it and `PASS` admit stateless live replay.
+
+The server retains captured runs in memory until eviction. Sealing writes a
+digest-addressed ZIP. Sealing a loom path needs each generated turn's
+transient `live_generation`, which a saved tree omits. An audit ticket
+binds one digest and, for a workspace snapshot, one loom revision.
+Verification and replay leave the tree alone. Signing appends a detached
+HMAC-SHA256 record outside the ZIP.
+
+### 13.3 Phase 3 · Adapters
+
+[AdapterManager](drowse/adapters/AGENTS.md) owns CPU LoRA factors and an
+ordered selection of mounts. Each selected projection adds
+`scale · (x Aᵀ) Bᵀ` at the selected positions. Torch uses hooks and MLX
+uses temporary projection wrappers. The base weights stay intact.
+The recipe records mount identities and settings. Prefix lineage also
+records excluded positions.
+
+Weight audit compares the factors on CPU. A collision scan runs the same
+token IDs through two selections and measures distribution drift and
+argmax flips. Repair previews select temporary changes. Leakage measures
+the mounted factors against a protected basis and held-out activations.
+
+### 13.4 Phase 4 · Memory
+
+[Cache lineage](drowse/memory/AGENTS.md) binds a prefix to the loaded
+weights, render grammar, prefill program, adapters, sidecar state and cache
+configuration. On a match the decoder normally borrows a private copy.
+Cold replay parity compares every suffix logit to a full forward on the
+concatenated IDs.
+
+A transplant crosses donor state into a recipient and continues from the
+recipient suffix. A pre-write intervention changes projections before later
+layers run. A post-write intervention edits completed cache state. The
+factorial experiment crosses attention and DeltaNet state in four arms.
+A register sidecar reads the previous banks at final normalization, then
+ingests the current output. A failed or cancelled transaction restores
+the banks.
+
+### 13.5 Phase 5 · Probe compilation and reflexes
+
+[Probe compilation](drowse/compile_out/AGENTS.md) fits two sparse rules
+to a private Monitor's axis 0. Tier 1 reads text alone and exports
+`scanner.py` and `scanner.mjs`. Tier 2 consumes precomputed per-layer
+coordinates, so its timing excludes the encoder. The held-out verdict in
+`guard.json` matters even when both scanners were emitted.
+`tier1_saturated` means fidelity was insufficient or undefined.
+
+[Reflexes](drowse/reflex/AGENTS.md) observe accepted decode steps.
+Repetition or low entropy can stop a reply or change the next temperature.
+A probe threshold or a gap between token confidence and calibrated probe
+score can settle a prefix for inspection or branching. Replay can backfill
+an attached geometry probe on an existing path. It stages replacement rows
+and aggregates and publishes once if the tree revision still matches.
+
+### 13.6 Phase 6 · Portable and circuit transfer
+
+A [Platonic pack](drowse/geometry/AGENTS.md#portable-platonic-transfer)
+ships anchor texts and neutral-relative probe coordinates in a v2 archive.
+The default texts come only from shipped material. The target matches
+relative depths and fits dual ridge and orthogonal Procrustes on training
+anchors. Permuting held-out prompts tests correspondence conditional on
+that fit. Joint direction controls test how well random frames transfer.
+Saving reuses the variant writer in §12.
+
+[Circuit transfer](drowse/units/AGENTS.md#cross-scale-circuit-transfer)
+matches softmax Q heads and gated OV neurons one-to-one within depth
+bands. Probe response profiles choose the match. Disjoint prompts test
+the predicted change in completion margin under joint mean ablation
+against random circuits from those bands.
+
+### 13.7 Phase 7 · Backends and substrates
+
+[ModelBackend](drowse/backends/AGENTS.md) defines program installation,
+one forward step, cache snapshot and restore, model information and health.
+`MLXSessionModel` bridges native Metal forwards to the session sampler and
+CPU read plane. `ModalProxy` sits at the HTTP boundary. It serves the local
+dashboard and forwards the native API and stream to one HTTPS origin.
+
+[Substrates](drowse/substrates/AGENTS.md) separate depth and readout from
+the decoder. A looped coordinate flattens to `pass × n_layers + layer`.
+A dictionary ranks an already transported vector as vocabulary probabilities,
+pathway cosine z-scores or spectral energy fractions.
+
+## 14. Concurrency and consistency
 
 The boundaries are deliberately separate, so unrelated readers and targets
 never serialize behind one global lock. The exclusive-GPU section fails fast
@@ -472,14 +585,14 @@ inside a steering scope; instrument bindings are frozen per run, and leaf
 `state_lock`s are taken after the exclusive section; the loom reservation
 refuses edits to an in-flight branch (409); artifact locks follow §4.
 
-## 14. Performance
+## 15. Performance
 
 The rules and throughput gates are in the root `AGENTS.md`. Capture is layer-
 and retention-planned, curved foot following is paid only by curved terms,
 the flat geometry roster shares one Woodbury `Σ⁻¹h` apply per layer, and live
 lens and SAE reads reuse the generation's capture.
 
-## 15. Change map
+## 16. Change map
 
 Change the narrowest owner first:
 
@@ -502,9 +615,31 @@ Change the narrowest owner first:
   new one changes saved trees, transcripts and the browser seam.
 
 Tests are CPU-first, against a real session on a tiny generated checkpoint;
-the GPU suite is one smoke test plus the throughput gates (`tests/AGENTS.md`).
+the torch GPU suite runs smoke and throughput checks. The live MLX smoke
+carries both `mlx` and `gpu` (`tests/AGENTS.md`).
 
-## 16. Known boundaries
+## 17. Known boundaries
+
+- MLX executes residual writes through `ProgramExecutor`. Unit writes
+  require PyTorch hooks. MLX uses checkpoint precision and accepts no
+  torch compilation or CUDA graphs.
+- MLX transplants support `pre_rope_K`, `V` and `full_KV` on compatible
+  uncompressed attention caches. DeltaNet recurrent and convolution state
+  and factorial transplants require PyTorch.
+- `RegisterSidecar` requires a PyTorch final norm. The default is an
+  untrained prototype with zero readback. Its banks can change while
+  its contribution to the residual remains zero.
+- `unembedding_glitches` needs a nonempty 2-D PyTorch output weight.
+  X-Ray records `skipped_no_output_head` when it is absent. Model-vocabulary
+  domain readout requires PyTorch. Explicit matrices work on either backend.
+- `measure_nullspace_leakage` needs floating PyTorch base projections.
+  `shift_centroid` repair needs direct PyTorch projection weights.
+- `branch_on_doubt` requires Python `generate_with_reflex` to fork and
+  score siblings. The single-reply WebSocket accepts `verify_pause` and
+  `anti_collapse` and refuses automatic branching.
+- MLX GT-KV needs full attention on every block. It packs only appended
+  positions and saves storage between steps and in snapshots. Each step
+  unpacks the full history for attention, O(T) work per layer.
 
 - `BlockSpec` describes dense decoders only (no MoE, fused projections,
   linear attention, attention sinks or KV sharing); lens transport, local lens
@@ -533,7 +668,7 @@ the GPU suite is one smoke test plus the throughput gates (`tests/AGENTS.md`).
 - `drowse serve` is a trusted-local or lab server, not a hardened multi-tenant
   platform.
 
-## 17. Open frontiers
+## 18. Open frontiers
 
 - **Persona access.** `personas` fits as a near-1-D "persona-ness" fan, so
   distinct personas can express one generic intense register.

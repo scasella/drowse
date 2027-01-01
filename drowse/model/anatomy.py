@@ -321,14 +321,10 @@ def model_anatomy(model: Any) -> Anatomy:
 
 
 def _discover(model: Any) -> Anatomy:
-    from drowse.model.blocks import _embed_scale
+    from drowse.model.blocks import _embed_scale, _input_embedding
     from drowse.model.readout import get_final_norm
 
-    embed = model.get_input_embeddings()
-    if not isinstance(embed, nn.Embedding):
-        raise UnsupportedBlockError(
-            f"input embedding is {type(embed).__name__}, not an nn.Embedding"
-        )
+    embed = _input_embedding(model)
     d_model = int(embed.weight.shape[1])
     layers = tuple(
         _layer(index, block, d_model) for index, block in enumerate(get_layers(model))

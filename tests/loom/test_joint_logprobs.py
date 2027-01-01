@@ -491,7 +491,7 @@ class _MockSession:
 
         return JointLogprobReplayer(
             tree=lambda: cast(Any, self.tree),
-            model=self.model,
+            model=lambda: self.model,
             tokenizer=self.tokenizer,
             traits=self.chat_traits,
             renderer=self.renderer,

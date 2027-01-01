@@ -12,6 +12,8 @@
   import { untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { Icon, IconButton } from "@stdlogits/logprob";
+  import AdapterCompare from "./AdapterCompare.svelte";
+  import { runtimeClient } from "../../lib/runtime/client";
   import Chat from "../Chat.svelte";
   import LoomSidebar from "../loom/LoomSidebar.svelte";
   import Thread from "./Thread.svelte";
@@ -91,6 +93,12 @@
         <LoomSidebar active={active && loomPage} />
       </div>
       <div class="conversation" hidden={loomPage}>
+        {#if runtimeClient.adapters}
+          <details class="adapter-tools">
+            <summary>Compare base vs. LoRA</summary>
+            <AdapterCompare />
+          </details>
+        {/if}
         <Chat {phone} />
       </div>
     </section>
@@ -119,6 +127,9 @@
   .dw-page { align-content: start; height: calc(100dvh - var(--top-h, 68px) - var(--s4)); min-height: 420px; }
   .dw-page { display: flex; flex-direction: column; gap: var(--s4); }
   .conversation, .loom { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+  .adapter-tools { flex: none; min-width: 0; max-height: 48dvh; overflow: auto; scrollbar-width: thin; }
+  .adapter-tools summary { font: var(--type-small); cursor: pointer; color: var(--ink2); padding: var(--s2) 0; }
+  .phone .adapter-tools { padding-inline: var(--s4); }
   .loom-crumbs { flex: none; }
 
   /* Wide: the three regions side by side, each scrolling on its own under the header. */

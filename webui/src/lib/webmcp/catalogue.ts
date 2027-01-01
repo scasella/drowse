@@ -38,6 +38,11 @@ export const INTERFACE_CATALOGUE = {
 } satisfies Record<DrawerName, CoverageEntry>;
 
 export const INTERFACE_FAMILIES: Record<string, CoverageEntry> = {
+  memory: exposed("drowse_memory_status", "drowse_memory_parity", "drowse_memory_transplant", "drowse_memory_attach", "drowse_memory_load_state", "drowse_memory_detach", "drowse_memory_reset", "drowse_memory_export"),
+  platonic: exposed("drowse_export_anchors", "drowse_platonic_transfer", "drowse_export_circuit", "drowse_transfer_circuit"),
+  compiler: exposed("drowse_compile_probe", "drowse_backfill_probe", "drowse_probe_divergence"),
+  adapters: exposed("drowse_adapter_list", "drowse_adapter_load", "drowse_adapter_update", "drowse_adapter_unload", "drowse_adapter_audit", "drowse_adapter_compare", "drowse_adapter_collide", "drowse_adapter_leakage"),
+  witness: exposed("drowse_witness_seal", "drowse_witness_open_audit", "drowse_witness_verify", "drowse_witness_replay", "drowse_witness_sign", "drowse_run_envelope", "drowse_run_null_test", "drowse_run_xray"),
   public_pages: exposed("drowse_about", "drowse_open_page", "drowse_set_theme"),
   agent_context: exposed("drowse_get_state", "drowse_list_actions", "drowse_select_tool_group", "drowse_explain_control", "drowse_read_result"),
   operation_jobs: exposed("drowse_get_job", "drowse_cancel_job", "drowse_reconcile_job"),
@@ -77,7 +82,13 @@ type ServiceCoverage = {
 };
 
 export const RUNTIME_SERVICE_CATALOGUE = {
+  substrates: {
+    info: internal("Model health displays the available substrate dictionaries and physical depth."),
+    domainReadout: interaction("The Model health form projects user-supplied vectors.", "drowse_navigate"),
+    loopedGrid: internal("Computes a pass-major depth grid for substrate readouts."),
+  },
   sessions: {
+    health: internal("Backend telemetry is displayed in Model health."),
     operationStatus: exposed("drowse_reconcile_job"),
     list: exposed("drowse_list_sessions"),
     get: exposed("drowse_get_state"),
@@ -100,6 +111,37 @@ export const RUNTIME_SERVICE_CATALOGUE = {
     drowseArchiveInstall: exposed("drowse_import_manifold_pack"),
     drowseArchiveExport: exposed("drowse_export_manifold_pack"),
     drowseArchiveDelete: exposed("drowse_delete_manifold_pack"),
+  },
+  memory: {
+    status: exposed("drowse_memory_status"), parity: exposed("drowse_memory_parity"),
+    transplant: exposed("drowse_memory_transplant"), attach: exposed("drowse_memory_attach"),
+    load_state: exposed("drowse_memory_load_state"), detach: exposed("drowse_memory_detach"),
+    reset: exposed("drowse_memory_reset"), export: exposed("drowse_memory_export"),
+  },
+  platonic: {
+    exportAnchors: exposed("drowse_export_anchors"), transfer: exposed("drowse_platonic_transfer"),
+    exportCircuit: exposed("drowse_export_circuit"), transferCircuit: exposed("drowse_transfer_circuit"),
+  },
+  compiler: {
+    distill: exposed("drowse_compile_probe"), backfill: exposed("drowse_backfill_probe"),
+    divergence: exposed("drowse_probe_divergence"),
+  },
+  adapters: {
+    list: exposed("drowse_adapter_list"), load: exposed("drowse_adapter_load"), update: exposed("drowse_adapter_update"),
+    unload: exposed("drowse_adapter_unload"), audit: exposed("drowse_adapter_audit"), compare: exposed("drowse_adapter_compare"),
+    collide: exposed("drowse_adapter_collide"), leakage: exposed("drowse_adapter_leakage"),
+  },
+  witness: {
+    download: interaction("Save a sealed ZIP from the Model room."),
+    uploadAudit: interaction("Users choose whether to upload a locally verified ZIP for replay."),
+    seal: exposed("drowse_witness_seal"), openAudit: exposed("drowse_witness_open_audit"),
+    verify: exposed("drowse_witness_verify"), replay: exposed("drowse_witness_replay"),
+    sign: exposed("drowse_witness_sign"), xray: exposed("drowse_run_xray"),
+  },
+  verify: {
+    envelope: exposed("drowse_run_envelope"),
+    nullTest: exposed("drowse_run_null_test"),
+    counterbalanced: interaction("Local protocol runs use the template lab."),
   },
   templates: {
     list: exposed("drowse_list_templates"), get: exposed("drowse_get_template", "drowse_update_template"), create: exposed("drowse_create_template", "drowse_update_template"),

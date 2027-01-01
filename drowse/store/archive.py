@@ -1,6 +1,6 @@
 """The ``.drowse`` manifold transport archive: codec, validation, and export.
 
-A ``.drowse`` file is a stored ZIP whose ``pack.json`` (format v1) names one
+A ``.drowse`` file is a stored ZIP whose ``pack.json`` (v1, or v2 with portable anchor readings) names one
 primary manifold closure (``manifolds/<ns>/<name>/``: ``manifold.json``, the
 node corpora, and every fitted tensor/sidecar pair) plus, for a templated
 manifold, its template (``templates/<ns>/<name>/template.json``).  The same
@@ -30,6 +30,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 
 from drowse.errors import RequestError
+from drowse.geometry.platonic import ANCHOR_PROJECTIONS_MAX_BYTES, PortableAnchorBundle
 from drowse.base.atomic import fsync_directory
 from drowse.base.integrity import NAME_REGEX
 from drowse.store.manifold_folder import (
@@ -44,6 +45,9 @@ from drowse.store.templates import TemplateFolder, template_dir, template_lock
 
 
 DROWSE_ARCHIVE_FORMAT_VERSION = 1
+PORTABLE_ARCHIVE_VERSION = 2
+_ANCHORS = {"manifest": "anchors/manifest.json", "projections": "anchors/projections.safetensors"}
+_ANCHOR_LIMITS = {"manifest": 1024 * 1024, "projections": ANCHOR_PROJECTIONS_MAX_BYTES}
 DROWSE_ARCHIVE_MAX_ENTRIES = 4_096
 DROWSE_ARCHIVE_MAX_FILE_BYTES = 512 * 1024 * 1024
 DROWSE_ARCHIVE_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
@@ -77,6 +81,7 @@ class ArchiveClosure:
     template: Path | None = None
     template_folder: TemplateFolder | None = None
     template_identity: tuple[str, str] | None = None
+    portable_anchors: PortableAnchorBundle | None = None
 
 
 def _load_pack_json(raw: bytes) -> dict[str, Any]:
@@ -184,6 +189,8 @@ def _validate_zip_infos(infos: list[zipfile.ZipInfo]) -> dict[str, zipfile.ZipIn
             raise DrowseArchiveError(
                 f"archive entry {name!r} exceeds the 100:1 compression limit"
             )
+        if info.compress_type == zipfile.ZIP_STORED and info.compress_size != info.file_size:
+            raise DrowseArchiveError(f"Stored archive entry {name!r} has inconsistent sizes")
         by_name[name] = info
         casefolded[folded] = name
     return by_name
@@ -194,12 +201,15 @@ def _validate_pack_manifest(
 ) -> tuple[str, tuple[str, str], str | None, tuple[str, str] | None]:
     """Read what extraction needs from ``pack.json``; ignore everything else.
 
-    Requires ``format_version`` 1, ``kind`` ``drowse-manifold`` and the
+    Requires ``format_version`` 1 or anchored 2, ``kind`` ``drowse-manifold`` and the
     ``primary`` closure path; ``template`` is optional.  Producer, source and
     the per-entry ``files`` map 6.1 wrote are provenance and go unread.
     """
     version = data.get("format_version")
-    if isinstance(version, bool) or version != DROWSE_ARCHIVE_FORMAT_VERSION:
+    if version == PORTABLE_ARCHIVE_VERSION:
+        if data.get("portable_anchors") != _ANCHORS:
+            raise DrowseArchiveError("pack.json format_version 2 requires portable_anchors")
+    elif isinstance(version, bool) or version != DROWSE_ARCHIVE_FORMAT_VERSION:
         raise DrowseArchiveError(
             f"pack.json format_version must be {DROWSE_ARCHIVE_FORMAT_VERSION}"
         )
@@ -250,17 +260,93 @@ def _stream_entry(
                         f"archive entry {info.filename!r} exceeds its declared size"
                     )
                 handle.write(chunk)
+            if count != info.file_size:
+                raise DrowseArchiveError(f"Archive entry {info.filename!r} is shorter than its declared size")
     except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
         raise DrowseArchiveError(
             f"could not read archive entry {info.filename!r} ({exc})"
         ) from exc
 
 
+def _anchor_payloads(bundle: PortableAnchorBundle) -> dict[str, bytes]:
+    from safetensors.torch import save
+
+    bundle.validate()
+    manifest = {
+        "source_model_id": bundle.source_model_id,
+        "source_model_fingerprint": bundle.source_model_fingerprint,
+        "nodes_sha256": bundle.nodes_sha256,
+        "n_layers": bundle.n_layers,
+        "n_direction_nulls": bundle.n_direction_nulls,
+        "prompts": bundle.prompts,
+        "prompt_ids": bundle.prompt_ids,
+        "relative_depths": bundle.depths,
+        "cross_covariance": {
+            "alignment": "orthogonal_procrustes", "centering": "training_mean",
+            "source_singular_values": bundle.cross_covariance_spectra,
+            "ranks": {i: rows.shape[1] for i, rows in bundle.projections.items()},
+        },
+    }
+    payloads = {
+        "manifest": json.dumps(manifest, sort_keys=True).encode(),
+        "projections": save({
+            **{str(i): t.contiguous() for i, t in bundle.projections.items()},
+            **{f"null:{i}": t.contiguous() for i, t in bundle.direction_null_projections.items()},
+        }),
+    }
+    if any(len(payloads[k]) > limit for k, limit in _ANCHOR_LIMITS.items()):
+        raise DrowseArchiveError("Portable anchor manifest or projections exceed the size limit")
+    return payloads
+
+
+def load_portable_anchors(folder: Path) -> PortableAnchorBundle:
+    """Decode only the two bounded members under a staged or installed pack."""
+    from safetensors import SafetensorError
+    from safetensors.torch import load
+
+    try:
+        for key, path in _ANCHORS.items():
+            if (folder / path).stat().st_size > _ANCHOR_LIMITS[key]:
+                raise DrowseArchiveError(f"Oversized {path}")
+        meta = json.loads((folder / _ANCHORS["manifest"]).read_bytes())
+        tensors = load((folder / _ANCHORS["projections"]).read_bytes())
+        projections, controls = {}, {}
+        for key, tensor in tensors.items():
+            suffix = key.removeprefix("null:")
+            index = int(suffix)
+            if index < 0 or str(index) != suffix:
+                raise ValueError("noncanonical anchor layer key")
+            (projections if suffix == key else controls)[index] = tensor
+        count = meta.get("n_direction_nulls", 0)
+        spectra = meta["cross_covariance"]["source_singular_values"]
+        if (not isinstance(meta["prompts"], list)
+                or not all(isinstance(p, str) for p in meta["prompts"])
+                or type(meta["n_layers"]) is not int
+                or not all(isinstance(meta[k], str) for k in (
+                    "source_model_id", "source_model_fingerprint", "nodes_sha256",
+                )) or type(count) is not int or count < 0
+                or not isinstance(spectra, dict) or any(str(int(i)) != i for i in spectra)):
+            raise ValueError("invalid anchor metadata")
+        bundle = PortableAnchorBundle(
+            meta["source_model_id"], meta["n_layers"], tuple(meta["prompts"]),
+            projections, meta["source_model_fingerprint"], meta["nodes_sha256"],
+            {int(i): values for i, values in spectra.items()}, controls,
+        )
+        bundle.validate()
+        if (bundle.n_direction_nulls != count or bundle.prompt_ids != meta["prompt_ids"]
+                or meta["relative_depths"] != {str(i): d for i, d in bundle.depths.items()}
+                or meta["cross_covariance"]["ranks"] != {str(i): t.shape[1] for i, t in projections.items()}):
+            raise ValueError("anchor identities, depths or ranks disagree")
+        return bundle
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError, SafetensorError) as exc:
+        raise DrowseArchiveError(f"Missing or invalid portable anchors ({exc})") from exc
+
+
 def extract_drowse_archive(archive_path: Path, root: Path) -> ArchiveClosure:
     """Check a ``.drowse`` and extract its closure under ``root``.
 
-    Only the primary manifold's entries and the declared template's
-    ``template.json`` are extracted; any other entry is ignored.  The
+    Extract the primary, the declared template and, for v2, the two bounded
+    anchor members. Stage the anchors inside the manifold for atomic install.  The
     extracted manifold directory doubles as the install stage.
     """
     source = Path(archive_path).expanduser()
@@ -283,16 +369,23 @@ def extract_drowse_archive(archive_path: Path, root: Path) -> ArchiveClosure:
             raw_pack = archive.read(pack_info)
         except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
             raise DrowseArchiveError(f"could not read pack.json ({exc})") from exc
-        primary, identity, template, template_identity = _validate_pack_manifest(
-            _load_pack_json(raw_pack),
-        )
+        pack = _load_pack_json(raw_pack)
+        primary, identity, template, template_identity = _validate_pack_manifest(pack)
+        portable = pack["format_version"] == PORTABLE_ARCHIVE_VERSION
+        manifold_path = root.joinpath(*PurePosixPath(primary).parts)
+        if portable:
+            for key, path in _ANCHORS.items():
+                if path not in infos or infos[path].file_size > _ANCHOR_LIMITS[key]:
+                    raise DrowseArchiveError(f"Missing or oversized {path}")
+                _stream_entry(archive, infos[path], manifold_path / path)
         primary_prefix = primary + "/"
         template_entry = None if template is None else template + "/template.json"
         for name, info in infos.items():
+            if name.casefold().startswith((primary_prefix + "anchors/").casefold()):
+                raise DrowseArchiveError("Portable anchors must use the top-level anchors directory")
             if name.startswith(primary_prefix) or name == template_entry:
                 output = root.joinpath(*PurePosixPath(name).parts)
                 _stream_entry(archive, info, output)
-    manifold_path = root.joinpath(*PurePosixPath(primary).parts)
     if not (manifold_path / "manifold.json").is_file():
         raise DrowseArchiveError("archive closure has no manifold.json")
     template_path = (
@@ -310,6 +403,7 @@ def extract_drowse_archive(archive_path: Path, root: Path) -> ArchiveClosure:
         folder=folder,
         identity=identity,
         template=template_path,
+        portable_anchors=load_portable_anchors(manifold_path) if portable else None,
         template_folder=loaded_template,
         template_identity=template_identity,
     )
@@ -442,13 +536,14 @@ def export_drowse_archive(
     *,
     output: str | Path | None = None,
     include_tensor: Callable[[str], bool] | None = None,
+    portable_anchors: PortableAnchorBundle | None = None,
 ) -> Path:
     """Export one installed manifold and its template.
 
     ``output`` is a ``.drowse`` path or a directory (default: the working
     directory), receiving ``<name>.drowse``.  ``include_tensor`` narrows the
     exported fitted pairs by tensor filename (``drowse pack push``'s model /
-    variant filter).
+    variant filter). Supplying ``portable_anchors`` opts into format v2.
     """
     from drowse import __version__
 
@@ -509,6 +604,8 @@ def export_drowse_archive(
         if template_folder is not None and template_path is not None:
             template_key = f"templates/{template_path.parent.name}/{template_folder.name}"
             payloads.append((f"{template_key}/template.json", template_path / "template.json"))
+        if portable_anchors is not None:
+            payloads.extend((_ANCHORS[key], data) for key, data in _anchor_payloads(portable_anchors).items())
         _write_archive(
             destination,
             payloads,
@@ -550,6 +647,9 @@ def _write_archive(
         "template": template,
         "source": source,
     }
+    if any(name == _ANCHORS["manifest"] for name, _ in payloads):
+        manifest["format_version"] = PORTABLE_ARCHIVE_VERSION
+        manifest["portable_anchors"] = _ANCHORS
     raw_manifest = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
     if len(raw_manifest) > _PACK_MANIFEST_MAX_BYTES:
         raise DrowseArchiveError("pack.json would be larger than 1 MiB")

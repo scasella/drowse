@@ -57,6 +57,7 @@ def test_finalized_generation_recipe_keeps_prompt_through_probe_hashing(
     tree = LoomTree()
     parent = tree.add_user_turn("Describe a voyage")
     session = cast(Any, SimpleNamespace(
+        adapters=SimpleNamespace(receipt=list),
         tree=tree,
         _renderer=_renderer(tree, "Current default instruction"),
         _monitor=SimpleNamespace(probe_names=["calm", "missing"]),
@@ -141,6 +142,7 @@ def test_fan_siblings_round_trip_with_their_sampling_blocks():
     tree = LoomTree()
     parent = tree.add_user_turn("Describe a voyage")
     session = cast(Any, SimpleNamespace(
+        adapters=SimpleNamespace(receipt=list),
         tree=tree,
         _renderer=_renderer(tree, None),
         _monitor=SimpleNamespace(probe_names=[]),

@@ -129,7 +129,7 @@ def _make_scorer(
         return contextlib.nullcontext()
 
     scorer: Any = ChoiceScorer(
-        model=model, tokenizer=tok,
+        model=lambda: model, tokenizer=tok,
         open_scope=steering, exclusive=_free_model_exclusive,
     )
     scorer.steer_calls = calls
@@ -423,7 +423,7 @@ def test_steering_actually_shifts_distribution():
         return cm()
 
     scorer = ChoiceScorer(
-        model=base, tokenizer=tok, open_scope=steering,
+        model=lambda: base, tokenizer=tok, open_scope=steering,
         exclusive=_free_model_exclusive,
     )
 
@@ -470,8 +470,9 @@ def _locking_scorer(logits_fn: Any, events: list[str]) -> Any:
     host = SimpleNamespace(
         _gen_lock=lock, _engine=SimpleNamespace(is_generating=False),
     )
+    model = FakeLogitsModel(recording_logits)
     scorer: Any = ChoiceScorer(
-        model=FakeLogitsModel(recording_logits),
+        model=lambda: model,
         tokenizer=_ScriptedTokenizer(mod=_VOCAB - 2),
         open_scope=steering,
         exclusive=lambda *a, **k: DrowseSession._model_exclusive(host, *a, **k),  # type: ignore[arg-type]

@@ -41,6 +41,12 @@ const MLC_Q4F32_1_FILES: readonly CatalogFileRule[] = [
 export const MODEL_FILE_LAYOUT: Readonly<Record<WeightFormat, readonly CatalogFileRule[]>> = {
   "safetensors-f16": SAFETENSORS_F16_FILES,
   "mlc-q4f32_1": MLC_Q4F32_1_FILES,
+  "gt-vq4d-v1": [
+    { role: "configuration", pattern: /^config\.json$/, count: "one" },
+    { role: "weight_manifest", pattern: /^gt-vq4d-v1\.json$/, count: "one" },
+    { role: "weight", pattern: /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.bin$/, count: "some" },
+    ...TOKENIZER_FILES,
+  ],
 };
 
 /** Where a variant's model files depart from `MODEL_FILE_LAYOUT`: a file no rule of its role

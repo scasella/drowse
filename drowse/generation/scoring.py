@@ -134,7 +134,7 @@ def _pad_id(tokenizer: Any) -> int:
 class ChoiceScorer:
     """Restricted-choice completion scoring over one loaded model.
 
-    Dependencies: the ``model`` and ``tokenizer``, ``open_scope`` (opens a
+    Dependencies: the ``model`` provider and ``tokenizer``, ``open_scope`` (opens a
     steering scope for an expression), ``exclusive`` (the exclusive-GPU
     section every scoring forward holds) and ``scene`` (a provider for the
     validated turn grammar the context renders through, resolved lazily by
@@ -144,7 +144,7 @@ class ChoiceScorer:
     def __init__(
         self,
         *,
-        model: Any,
+        model: Callable[[], Any],
         tokenizer: Any,
         open_scope: Callable[["str | Steering"], AbstractContextManager[Any]],
         exclusive: ExclusiveGuard,
@@ -196,7 +196,7 @@ class ChoiceScorer:
             raise GenerationRequestError("score_choices: labels and choices length mismatch")
         with self._scope(steering):
             return _score_choice_set(
-                self._model, self._tokenizer, messages, choices, labels,
+                self._model(), self._tokenizer, messages, choices, labels,
                 assistant_prefix=assistant_prefix, system_prompt=system_prompt,
                 steering=steering, scene=self._scene(),
             )
@@ -220,9 +220,10 @@ class ChoiceScorer:
                 raise GenerationRequestError("score_choices: empty choice set")
         with self._scope(steering):
             scene = self._scene()
+            model = self._model()
             return [
                 _score_choice_set(
-                    self._model, self._tokenizer,
+                    model, self._tokenizer,
                     spec["messages"], spec["choices"], spec["labels"],
                     assistant_prefix=spec["assistant_prefix"],
                     system_prompt=system_prompt, steering=steering, scene=scene,

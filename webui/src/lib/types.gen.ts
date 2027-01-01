@@ -61,6 +61,37 @@ export interface ActivityToken {
   token: string;
 }
 
+export interface AdapterAudit {
+  name: string;
+  sha256: string;
+  frobenius: number;
+  layers: Record<string, number>;
+  bands: Record<string, number>;
+  spectra: Spectrum[];
+}
+
+export interface AdapterComparison {
+  left: string;
+  right: string;
+}
+
+export interface AdapterInfo {
+  name: string;
+  sha256: string;
+  format: string;
+  enabled: boolean;
+  scale: number;
+  layers: number[] | null;
+  sites: string[] | null;
+  positions: number[] | null;
+  available_layers: number[];
+  available_sites: string[];
+}
+
+export interface AdapterList {
+  adapters: AdapterInfo[];
+}
+
 /**
  * One layer of a token's anatomy: the residual at ``out`` (``reads_as``,
  * S centred), the attention write at ``mid``, the MLP write and the
@@ -123,6 +154,47 @@ export interface AnatomyUnit {
   activation_over_scale: number | null;
 }
 
+export interface AnchorExport {
+  filename: string;
+  archive_base64: string;
+}
+
+export interface AttestationJSON {
+  auditor_id: string;
+  model: string;
+  verdict: "APPROVED" | "VETOED";
+  findings: string[];
+  bundle_sha256: string;
+  timestamp_utc: string;
+  algorithm: string;
+  signature: string;
+}
+
+export interface AuditTicketJSON {
+  audit_id: string;
+  bundle_sha256: string;
+  workspace_revision: number | null;
+  read_only: boolean;
+}
+
+export interface BackendHealth {
+  backend: string;
+  device: string;
+  active_ram_bytes: number | null;
+  peak_ram_bytes: number | null;
+  swap_delta_mb: number | null;
+  kv_policy: string;
+  rope_canary_ok: boolean | null;
+  rope_guard?: boolean;
+}
+
+export interface BackfillReport {
+  node_ids: string[];
+  tokens_updated: number;
+  skipped: string[];
+  skip_reasons: Record<string, string>;
+}
+
 /** ``CastMember.to_dict()`` plus the server-derived ``origin``. */
 export interface CastMemberJSON {
   recipe: RecipeJSON | null;
@@ -160,10 +232,126 @@ export interface ChoiceScores {
   choices: ChoiceScore[];
 }
 
+/**
+ * Source units, ordered matching probes and joint ablation effect sign.
+ *
+ * The target reuses these prompts for matching only. Held-out
+ * ``contrast_items`` must have strictly disjoint prompt texts.
+ */
+export interface CircuitSignature {
+  source_model_id: string;
+  n_layers: number;
+  probe_prompts: ContrastItem[];
+  units: UnitSignature[];
+  effect_sign: -1 | 0 | 1;
+}
+
+/**
+ * One-to-one unit matches and held-out changes in positive-minus-negative
+ * log-probability margins under joint ablation.
+ *
+ * Only shifts strictly in the predicted direction count as hits. The
+ * one-sided p-value counts tied or better rates from random circuits.
+ */
+export interface CircuitTransferReport {
+  source_model_id: string;
+  target_model_id: string;
+  matches: Record<string, string>;
+  similarities: Record<string, number>;
+  shifts: number[];
+  predicted_directions: number[];
+  fraction_predicted_direction: number;
+  null_rates: number[];
+  p_value: number;
+}
+
+export interface CollisionReport {
+  tokens: CollisionToken[];
+  top: CollisionToken[];
+  total_kl: number;
+  flips: number;
+  concentration: Record<string, number>;
+  after_kl?: number;
+  kl_reduction?: number;
+  rescued?: number;
+  regressed?: number;
+  retention_delta?: number;
+  after_tokens?: CollisionToken[];
+}
+
+export interface CollisionToken {
+  text_index: number;
+  position: number;
+  token_id: number;
+  token: string;
+  kl: number;
+  js: number;
+  flip: boolean;
+  old_top1: number;
+  new_top1: number;
+  reference_id: number;
+  probability_drop: number;
+}
+
+export interface CompileResponse {
+  format_version: number;
+  model: string;
+  selector: string;
+  domain: string;
+  seed: number;
+  train_count: number;
+  heldout_indices: number[];
+  label_source: string;
+  teacher_auroc: number | null;
+  teacher_microseconds_per_doc: number;
+  layers: number[];
+  tier1: CompiledRule;
+  tier2: CompiledRule;
+  tier2_input: string;
+  fidelity_threshold: number;
+  fidelity_metric: string;
+  fidelity: number | null;
+  tier1_saturated: boolean;
+  boundary: string;
+  sha256: string;
+  sources: Record<string, string>;
+}
+
+export interface CompiledRule {
+  bias: number;
+  weights: Record<string, number>;
+  heldout_r2: number | null;
+  heldout_spearman: number | null;
+  heldout_teacher_auroc: number | null;
+  heldout_auroc: number | null;
+  microseconds_per_doc: number;
+  speedup_vs_teacher: number;
+}
+
+/** Positive minus negative joint log probability. A tie is never a hit. */
+export interface ContrastItem {
+  prompt: string;
+  positive?: string;
+  negative?: string;
+  direction?: -1 | 1 | null;
+}
+
 export interface CorrelationData {
   names: string[];
   matrix: Record<string, Record<string, number | null>>;
   layers_shared: Record<string, number>;
+}
+
+export interface CrossedS4JSON {
+  result_id?: string;
+  protocol: "crossed_s4";
+  n_items: number;
+  recall: number;
+  s4: number;
+  s2_dir0: number;
+  s2_dir1: number;
+  foil_margin: number;
+  clause_bias_warning: boolean;
 }
 
 /**
@@ -199,9 +387,47 @@ export interface DiffTokenSpanJSON {
   reading_deltas: DiffReadingDeltaJSON[];
 }
 
+export interface DivergenceReport {
+  divergence: (number | null)[];
+  spans: DoubtSpan[];
+  mean_divergence: number | null;
+  peak_divergence: number | null;
+  scored_tokens: number;
+  flagged_tokens: number;
+}
+
+export interface DomainEntry {
+  label: string;
+  score: number;
+  unit: string;
+  index: number;
+  ontology_id?: string | null;
+}
+
+export interface DomainResult {
+  entries: DomainEntry[];
+}
+
+export interface DoubtSpan {
+  start: number;
+  end: number;
+  peak_divergence: number;
+}
+
 /** ``GET .../tree/edge-label`` — empty string when the recipes match. */
 export interface EdgeLabelResponse {
   label: string;
+}
+
+export interface EnvelopePointJSON {
+  alpha: number;
+  mean_kl: number | null;
+  repetition_rate: number;
+  mean_entropy: number | null;
+  perplexity: number | null;
+  target_shift: number | null;
+  naturalness_dist: number | null;
+  zone: "safe" | "caution" | "collapse";
 }
 
 export interface ExpertReadJSON {
@@ -269,6 +495,11 @@ export interface GeometryProbeInfo {
   feature_space: string;
   is_affine: boolean;
   node_coords: number[][] | null;
+}
+
+export interface GridResult {
+  selectors: string[];
+  ranks: PassRank[];
 }
 
 /** What the head's projections pick up at ``L − 1``'s output. */
@@ -372,6 +603,21 @@ export interface JointLogprobsJSON {
   parent_id: string | null;
   rows: JointLogprobRowJSON[];
   n_rank1_changed: number;
+}
+
+export interface LeakageReport {
+  sites: LeakageRow[];
+  output_kl: number;
+  layer_kl: Record<string, number>;
+  cascade_amplification: number;
+}
+
+export interface LeakageRow {
+  layer: number;
+  site: string;
+  eps_basis: number;
+  eps_sample: number;
+  eps_functional: number;
 }
 
 /**
@@ -494,7 +740,7 @@ export interface LoomNodeDetailJSON {
   aggregate_readings: Record<string, number>;
   aggregate_measurements: MeasurementsEnvelopeJSON | null;
   applied_steering: string | null;
-  finish_reason: "stop" | "length" | "stop_sequence" | "cancelled" | null;
+  finish_reason: "stop" | "length" | "stop_sequence" | "cancelled" | "reflex_stop" | null;
   starred: boolean;
   notes: string;
   created_at: number;
@@ -530,7 +776,7 @@ export interface LoomNodeJSON {
   aggregate_readings: Record<string, number>;
   aggregate_measurements: MeasurementsEnvelopeJSON | null;
   applied_steering: string | null;
-  finish_reason: "stop" | "length" | "stop_sequence" | "cancelled" | null;
+  finish_reason: "stop" | "length" | "stop_sequence" | "cancelled" | "reflex_stop" | null;
   starred: boolean;
   notes: string;
   created_at: number;
@@ -611,6 +857,7 @@ export interface ManifoldInfo {
   hyperparams: Record<string, number | string>;
   fitted_models: string[];
   tensor_variants: Record<string, string[]>;
+  portable_anchors?: boolean;
   fitted_for_session: boolean;
   stale: boolean;
   resolved_fit_mode: string | null;
@@ -675,6 +922,18 @@ export interface MeasurementsReplayJSON {
   measurements: MeasurementsEnvelopeJSON | null;
 }
 
+export interface MemoryStatus {
+  lineage_key: string;
+  prefix_lineage_key: string | null;
+  prefix_tokens: number;
+  hits: number;
+  misses: number;
+  lineage_mismatches: number;
+  aborts: number;
+  rope: RopeCheck;
+  sidecar: RegisterTelemetry | null;
+}
+
 /**
  * One pole: its write read at ``out`` (writes) and its read direction at
  * ``mid`` (fires on), its logit-lens shape, firing and label.
@@ -714,6 +973,27 @@ export interface ModelArchitectureJSON {
   parameters: number;
 }
 
+export interface ModelXRayJSON {
+  model_id: string;
+  seed: number;
+  checks: Record<string, unknown>;
+  loaded_model_fingerprint: string | null;
+  model_source_fingerprint: string | null;
+  result_id: string;
+}
+
+export interface MultiFoilJSON {
+  result_id?: string;
+  protocol: "multi_foil";
+  n_items: number;
+  n_families: number;
+  recall: number;
+  delta_specific: number;
+  ungated_specificity: number;
+  ci95: number[];
+  p_value: number;
+}
+
 export interface NodeDiffJSON {
   a_id: string;
   b_id: string;
@@ -729,6 +1009,21 @@ export interface NodeDiffJSON {
   text: DiffTextSpanJSON[];
   readings: DiffReadingDeltaJSON[];
   per_token: DiffTokenSpanJSON[];
+}
+
+export interface NullArenaJSON {
+  result_id?: string;
+  selector: string;
+  alpha: number;
+  seed: number;
+  target_delta: number;
+  null_deltas: number[];
+  null_mean: number;
+  null_p95: number;
+  null_max: number;
+  p_value: number;
+  percentile: number;
+  verdict: "VERIFIED_CAUSAL" | "BORDERLINE" | "INDISTINGUISHABLE_FROM_NULL";
 }
 
 /**
@@ -763,6 +1058,13 @@ export interface OvNeuronScalarsJSON {
   mean_act: number | null;
 }
 
+export interface PairCosine {
+  left: string;
+  right: string;
+  cosine: number | null;
+  sites: SiteCosine[];
+}
+
 /** Cross-layer whitened cosine matrix between two named profiles/probes. */
 export interface PairwiseCompareResponse {
   a: string;
@@ -772,6 +1074,32 @@ export interface PairwiseCompareResponse {
   layers_b: number[];
   matrix: ((number | null)[])[];
   model: string | null;
+}
+
+export interface PassRank {
+  loop_pass: number;
+  effective_rank: number;
+  causal_rank: number;
+  new_directions: number;
+}
+
+export interface PlatonicTransferResponse {
+  source_model_id: string;
+  target_model_id: string;
+  layers: TransferredLayer[];
+  reality_score: number;
+  pearson: number;
+  spearman: number;
+  sign_agreement: number;
+  p_value: number;
+  verdict: "UNIVERSAL_CONCEPT" | "PARTIAL_TRANSFER" | "MODEL_SPECIFIC_QUIRK";
+  null_scores: number[];
+  direction_null_scores: number[];
+  direction_p_value: number | null;
+  excess_reality_score: number | null;
+  train_indices: number[];
+  held_out_indices: number[];
+  saved_variant?: string;
 }
 
 /**
@@ -935,6 +1263,7 @@ export interface RecipeJSON {
   probes: string[];
   probe_hashes: Record<string, string>;
   system_prompt?: string | null;
+  adapters?: AdapterInfo[];
   position_spans?: [number, number][];
 }
 
@@ -965,6 +1294,21 @@ export interface RecipeSamplingJSON {
   return_probe_readings: boolean;
 }
 
+export interface RegisterTelemetry {
+  mode: "prototype" | "v41";
+  checkpoint_name: string | null;
+  checkpoint_sha256: string | null;
+  tap_layer: number | null;
+  readback_layers: number[];
+  n_chunks: number;
+  head_occupancies: number[];
+  register_values: number[];
+  slot_norms: number[];
+  write_gate_activity: number[];
+  state_bytes: number;
+  sha256: string;
+}
+
 /** One Hugging Face search row, as the picker renders it. */
 export interface RemoteManifoldInfo {
   name: string;
@@ -978,6 +1322,19 @@ export interface RemoteManifoldInfo {
   /** Open shape — the producer may carry more than the
    *  contract names; unknown keys ride through. */
   [key: string]: unknown;
+}
+
+export interface ReplayParity {
+  max_abs_logit_diff: number;
+  top1_match: boolean;
+  lineage_key: string;
+  rope: RopeCheck;
+}
+
+export interface RopeCheck {
+  supported: boolean;
+  passed: boolean | null;
+  max_abs_diff: number | null;
 }
 
 export interface SaeDescriptionSourceJSON {
@@ -1147,6 +1504,12 @@ export interface SessionListResponse {
   sessions: SessionInfo[];
 }
 
+export interface SiteCosine {
+  layer: number;
+  site: string;
+  cosine: number | null;
+}
+
 export interface SourceSwitchResponse {
   source: string;
   live_layers: number[];
@@ -1165,6 +1528,30 @@ export interface SourcesResponse {
   band?: LensBandJSON;
   fit_documents?: number;
   token_mask?: TokenMaskJSON;
+}
+
+export interface Spectrum {
+  layer: number;
+  site: string;
+  scale: number;
+  frobenius: number;
+  singular_values: number[];
+  effective_rank: number;
+  top1_energy: number;
+}
+
+export interface StabilityEnvelopeJSON {
+  result_id?: string;
+  selector: string;
+  points: EnvelopePointJSON[];
+  safe_max_alpha: number | null;
+  caution_max_alpha: number | null;
+  collapse_alpha: number | null;
+}
+
+export interface StateExport {
+  safetensors_base64: string;
+  sha256: string;
 }
 
 /**
@@ -1250,6 +1637,14 @@ export interface SteeringValidationResponse {
   n_layers?: number;
   terms?: SteeringTermLayersJSON[];
   parts?: SteeringPartJSON[];
+}
+
+export interface SubstrateInfo {
+  n_layers: number;
+  passes: number;
+  hidden_dim: number;
+  dictionaries: string[];
+  model_vocab: boolean;
 }
 
 export interface TemplateContextJSON {
@@ -1358,6 +1753,46 @@ export interface TranscriptLoadResponseJSON {
 export interface TranscriptResponse {
   yaml: string;
   node_id: string;
+}
+
+export interface TransferredLayer {
+  source_layer: number;
+  target_layer: number;
+  cross_covariance_singular_values: number[];
+}
+
+/**
+ * Greedy continuation and first-step margin change relative to S_00.
+ *
+ * ``projected_mse`` averages squared, scaled recipient-query projections of
+ * cached key differences from the donor, centered over positions per head.
+ * ``projected_recovery`` is 1 - projected_mse / S_00 projected_mse, or
+ * ``None`` for zero baseline error or unavailable attention measurements.
+ */
+export interface TransplantArm {
+  token_ids: number[];
+  text: string;
+  logit_margin: number;
+  margin_delta: number;
+  max_abs_logit_diff: number;
+  k_mse: number | null;
+  projected_mse: number | null;
+  projected_recovery: number | null;
+}
+
+/**
+ * Shared query, extended span, margin token pair and named transplant arms.
+ *
+ * S_00 is the untouched recipient. A single swap uses its component name.
+ * Factorial S_10 swaps attention KV, S_01 swaps both DeltaNet states and
+ * S_11 swaps both families.
+ */
+export interface TransplantResult {
+  query_position: number;
+  query_token_id: number;
+  span: number[];
+  margin_tokens: number[];
+  arms: Record<string, TransplantArm>;
 }
 
 export interface TreeBranchResponse {
@@ -1577,6 +2012,21 @@ export interface UnitScaleJSON {
   value: number;
 }
 
+/**
+ * Normalized probe profile and relative depth of a softmax Q head or gated OV neuron.
+ *
+ * ``effect_sign`` records the sign of the mean ablated minus baseline
+ * log-probability margin on the source probes.
+ */
+export interface UnitSignature {
+  unit: string;
+  kind: "head" | "ov";
+  relative_depth: number;
+  profile: number[];
+  top_probe_indices?: number[];
+  effect_sign: -1 | 0 | 1;
+}
+
 /** One ranked token of a unit read, in its half's ``unit``. */
 export interface UnitTokenJSON {
   token_id: number;
@@ -1661,4 +2111,33 @@ export interface VectorInfo {
   name: string;
   layers: number[];
   metadata: Record<string, unknown>;
+}
+
+export interface WeightAudit {
+  adapters: AdapterAudit[];
+  pairwise: PairCosine[];
+}
+
+export interface WitnessReplayJSON {
+  total: number;
+  exact_matches: number;
+  exact_match_rate: number;
+  max_logprob_drift: number;
+  max_logit_drift: number | null;
+  max_metric_drift: number;
+}
+
+export interface WitnessSealJSON {
+  bundle_sha256: string;
+  filename: string;
+  protocol: string;
+}
+
+export interface WitnessVerificationJSON {
+  status: string;
+  tamper_detected: boolean;
+  discrepancies: number;
+  findings: string[];
+  summary: Record<string, unknown>;
+  predicates: Record<string, boolean>;
 }

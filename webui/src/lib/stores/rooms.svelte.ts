@@ -11,7 +11,7 @@ import { getRuntimeClient } from "../runtime/registry";
 import { unitReadsAvailable } from "../runtime/contracts";
 import { drawerAvailability } from "../runtime/ui-capabilities";
 
-export type Room = "workbench" | "units" | "lens" | "probes" | "artifacts" | "model";
+export type Room = "workbench" | "units" | "lens" | "probes" | "artifacts" | "memory" | "model";
 
 export const ROOMS: readonly { value: Room; label: string }[] = [
   { value: "workbench", label: "Workbench" },
@@ -19,6 +19,7 @@ export const ROOMS: readonly { value: Room; label: string }[] = [
   { value: "lens", label: "Lens" },
   { value: "probes", label: "Probes" },
   { value: "artifacts", label: "Artifacts" },
+  { value: "memory", label: "Memory" },
   { value: "model", label: "Model" },
 ];
 
@@ -34,7 +35,9 @@ export interface RoomSection {
 
 /** The rooms this runtime has: Units needs a runtime that reads units (``unitReadsAvailable``). */
 export function shownRooms(): readonly { value: Room; label: string }[] {
-  return ROOMS.filter(room => room.value !== "units" || unitReadsAvailable(getRuntimeClient()));
+  const client = getRuntimeClient();
+  return ROOMS.filter(room => (room.value !== "units" || unitReadsAvailable(client))
+    && (room.value !== "memory" || !!client.memory));
 }
 
 /** Each room's sections, in display order. A section's value is unique across rooms (an agent's
@@ -51,10 +54,13 @@ export const ROOM_SECTIONS: Partial<Record<Room, readonly RoomSection[]>> = {
     { value: "combine", label: "Combine", drawer: "manifold_merge", does: "Combine probes", keywords: "merge union corpora concepts response controls" },
     { value: "templates", label: "Templates", drawer: "template_lab", does: "Test a prompt template", keywords: "templates score completion slot restricted choice" },
     { value: "roles", label: "Roles", drawer: "cast", does: "Set up a role", keywords: "roles cast speaker behavior guidance" },
+    { value: "compile", label: "Compile", drawer: null, does: "Distill a probe into a scanner", keywords: "compile guard distill code prose trace Python JavaScript" },
+    { value: "adapters", label: "Adapters", drawer: null, does: "Inspect LoRA adapters", keywords: "adapter weights audit compare collision leakage" },
     { value: "saes", label: "SAEs", drawer: null, does: "Fetch or train an SAE", keywords: "sparse autoencoder features saelens fetch train" },
   ],
   model: [
     { value: "health", label: "Health", drawer: "health", does: "Check the model's health", keywords: "device dtype diagnostics" },
+    { value: "witness", label: "Witness", drawer: null, does: "Run Model X-Ray and verify or replay witness bundles", keywords: "witness xray verify replay audit bundle tamper gpu" },
     { value: "runtime", label: "Runtime", drawer: "local_runtime", does: "Model settings", keywords: "local device model storage gpu webgpu offline delete unload switch diagnostics" },
     { value: "access", label: "API access", drawer: "session_admin", does: "Set an API key", keywords: "auth api access key bearer" },
   ],
@@ -65,6 +71,9 @@ export const ROOM_SECTIONS: Partial<Record<Room, readonly RoomSection[]>> = {
  *  catalog, which needs a runtime that reads units. */
 export function sectionShown(row: RoomSection): boolean {
   const client = getRuntimeClient();
+  if (row.value === "compile") return !!client.compiler;
+  if (row.value === "adapters") return !!client.adapters;
+  if (row.value === "witness") return !!client.witness;
   if (row.drawer === null) return row.value !== "units" || unitReadsAvailable(client);
   if (client.mode === "http" && row.drawer === "local_runtime") return false;
   if (client.mode !== "http" && (row.drawer === "health" || row.drawer === "session_admin")) return false;
@@ -92,7 +101,7 @@ export const route: { room: Room; section: string | null; params: unknown } = $s
 });
 
 function isRoom(value: string): value is Room {
-  return ROOMS.some(room => room.value === value);
+  return shownRooms().some(room => room.value === value);
 }
 
 function parse(hash: string): { room: Room; section: string | null } {
@@ -109,6 +118,7 @@ function hashFor(room: Room, section: string | null): string {
 
 /** Goes to a room (and section), carrying in-memory params a hosted drawer reads. */
 export function goto(room: Room, section: string | null = null, params: unknown = null): void {
+  if (room === "memory" && !getRuntimeClient().memory) room = "workbench";
   route.room = room;
   route.section = section;
   route.params = params;

@@ -386,6 +386,8 @@ surviving a decode round trip; else `MultiTokenWordError` with the pieces);
 
 ## Errors and external callers
 
+`LensInstrument._embedding_shape` raises `UnsupportedBlockError` (422) without a 2-D PyTorch embedding weight, as on MLX.
+
 `JacobianLensError` (422), `LensNotFittedError` (404), `JacobianLensCancelled`
 (409), `LensReplaceRefused` (422), `NeutralMeansError` (422),
 `UnsupportedBlockError` (422); `MultiTokenWordError`, `InvalidTokenIdError`,

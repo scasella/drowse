@@ -1,0 +1,1 @@
+export{X as tick}from"./index-client-5UrRVDr3.js";

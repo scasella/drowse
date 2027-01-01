@@ -38,10 +38,10 @@ from contextlib import suppress
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, BinaryIO, Callable, Iterator, Literal, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterator, Literal, Mapping, Sequence, cast
 
 from drowse.events import EventBus, LoomMutated
-from drowse.generation.results import FINISH_REASONS, FinishReason
+from drowse.generation.results import FINISH_REASONS, FinishReasonValue
 from drowse.loom.errors import (
     InvalidNodeOperationError,
     LoomTreeError,
@@ -59,6 +59,11 @@ from drowse.readout.measurements import (
     ROW_GEOMETRY_KEYS,
     Measurements,
 )
+
+if TYPE_CHECKING:
+    from drowse import _core
+    from drowse.generation.decode import GenerationConfig
+
 
 # ---------------------------------------------------------------------------
 # ulid — tiny inline implementation
@@ -433,6 +438,20 @@ def _check_prompt_capture(
         raise LoomTreeError("a prompt capture's thinking channel must precede its visible one")
 
 
+@dataclass(frozen=True)
+class LiveGeneration:
+    """Transient provenance for sealing a live reply. Never serialized to a tree.
+
+    Hold only the immutable core program shared by same-plan replies. Holding
+    the executor plan would pin its device allocations after cache eviction.
+    """
+
+    program: _core.Program | None
+    raw: bool
+    config: GenerationConfig
+    forced_prefix: bool
+
+
 @dataclass
 class LoomNode:
     """A single node in the loom tree.
@@ -479,10 +498,10 @@ class LoomNode:
     # that measured nothing.
     aggregate_measurements: Measurements | None = None
     applied_steering: str | None = None
-    # Why the generation ended (``FinishReason``); ``None`` for an authored
+    # Why the generation ended (``FinishReasonValue``); ``None`` for an authored
     # or imported turn and while a reply streams.  ``"cancelled"`` marks a
     # reply a client Stop or disconnect cut short.
-    finish_reason: FinishReason | None = None
+    finish_reason: FinishReasonValue | None = None
     starred: bool = False
     notes: str = ""
     created_at: float = field(default_factory=time.time)
@@ -514,6 +533,7 @@ class LoomNode:
     # generated node and an authored one no generation has measured yet.
     # Persisted in the token sidecar beside the rows it anchors.
     prompt_capture: PromptCapture | None = None
+    live_generation: LiveGeneration | None = field(default=None, repr=False, compare=False)
 
     @property
     def steering_expr(self) -> str | None:
@@ -1127,6 +1147,7 @@ class LoomTree:
             node.tokens = []
             node.thinking_tokens = []
             node.recipe = recipe
+            node.live_generation = None
             node.aggregate_readings = {}
             node.aggregate_measurements = None
             node.applied_steering = None
@@ -1168,6 +1189,28 @@ class LoomTree:
                 if node.tokens is None:
                     node.tokens = []
                 node.tokens.append(score)
+
+    def publish_backfill(
+        self, rev: int, updates: dict[str, tuple[list[TokenRow] | None, list[TokenRow] | None,
+                                                dict[str, float], Measurements | None]],
+    ) -> None:
+        """Publish a replay as one revision, without mutating any existing token row."""
+        with self._lock:
+            if rev != self.rev:
+                raise InvalidNodeOperationError("Loom changed during replay. Retry backfill.")
+            for nid, (rows, thinking, _, aggregate) in updates.items():
+                self._refuse_if_reserved(nid, "backfill")
+                _check_row_measurements(rows)
+                _check_row_measurements(thinking)
+                if aggregate is not None:
+                    _check_aggregate_measurements(aggregate)
+            for nid, update in updates.items():
+                node = self.get(nid)
+                node.tokens, node.thinking_tokens, node.aggregate_readings, node.aggregate_measurements = update
+            if updates:
+                self.rev += 1
+                self._emit(LoomMutated(op="backfill", rev=self.rev, updated=tuple(updates),
+                                       active_node_id=self.active_node_id))
 
     def set_authored_capture(
         self,
@@ -1228,7 +1271,7 @@ class LoomTree:
         aggregate_readings: dict[str, float] | None = None,
         aggregate_measurements: Measurements | None = None,
         applied_steering: str | None = None,
-        finish_reason: FinishReason | None = None,
+        finish_reason: FinishReasonValue | None = None,
         mean_logprob: float | None = None,
         mean_surprise: float | None = None,
         raw_token_ids: list[int] | None = None,
@@ -1334,6 +1377,7 @@ class LoomTree:
             node.thinking_tokens = None
             node.prompt_capture = None
             node.recipe = None
+            node.live_generation = None
             node.aggregate_readings = {}
             node.aggregate_measurements = None
             node.applied_steering = None

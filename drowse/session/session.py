@@ -1,8 +1,9 @@
 """DrowseSession — unified backend for drowse's programmatic and server APIs."""
 from __future__ import annotations
+import json
 import logging
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 from collections.abc import Mapping, Sequence
@@ -14,6 +15,11 @@ from transformers import (
     PreTrainedTokenizerBase,
 )
 
+from drowse.adapters.runtime import AdapterManager
+from drowse.backends import BackendError, MLXBackend, ModelBackend
+from drowse.backends.gtkv import GTKVPolicy, kv_policy_digest
+from drowse.backends.torch_backend import TorchBackend
+from drowse.reflex.rules import ReflexSpec
 from drowse.fit.capture import _capture_all_hidden_states
 from drowse.fit.corpus import RESPONSE_MAX_TOKENS, CorpusGenerator
 from drowse.fit.pipeline import dls_load_note
@@ -24,6 +30,7 @@ from drowse.events import (
     EventBus,
 )
 from drowse.generation.compile_runtime import CompiledRuntime
+from drowse.generation.prefix_cache import PrefixCache
 from drowse.generation.types import CallSpec, GenerationStream, GenState
 from drowse.session.engine import GenerationEngine
 from drowse.generation.decode import (
@@ -40,6 +47,7 @@ from drowse.errors import (
     ConcurrentExtractionError,
     ManifoldNotRegisteredError,
     RequestError,
+    UnsupportedBlockError,
 )
 from drowse.generation.token_callback import TokenSink
 from drowse.model.scene import TurnGrammar
@@ -70,6 +78,8 @@ from drowse.readout.geometry import GeometryInstrument
 from drowse.lens.instrument import LensInstrument
 from drowse.sae.instrument import SaeInstrument
 from drowse.sae.runtime import SaeRuntime
+from drowse.memory.lineage import CacheLineageKey, rope_batch_row_canary
+from drowse.memory.register_sidecar import RegisterSidecar, sidecar_final_norm
 from drowse.model.fingerprint import loaded_model_fingerprint
 from drowse.units.catalog import CatalogBinding
 from drowse.lens.token_counts import TokenCountSource
@@ -127,6 +137,8 @@ class DrowseSession:
         model_id: str,
         *,
         device: str = "auto",
+        backend: Literal["torch", "mlx"] = "torch",
+        kv_policy: GTKVPolicy | None = None,
         dtype: torch.dtype | str | None = None,
         quantize: str | None = None,
         probes: list[str] | None = None,
@@ -145,6 +157,14 @@ class DrowseSession:
         This is the primary entry point for library users; it owns all the
         HF-loading heavy lifting. To wrap an already-loaded model use the
         plain ``__init__(model, tokenizer, ...)`` form.
+
+        ``backend`` defaults to ``"torch"``. Select ``"mlx"`` for Metal with
+        checkpoint precision and no torch compilation. On MLX, ``quantize``
+        checks the checkpoint's existing weight format.
+
+        ``kv_policy=None`` leaves KV uncompressed. A ``GTKVPolicy`` enables
+        grouped 4-bit cache storage on MLX only and requires full attention
+        KV caches in every layer.
 
         ``~`` / ``|`` projection terms always materialize through the
         closed-form LEACE projector against the per-model whitener (it
@@ -189,6 +209,21 @@ class DrowseSession:
         enabled. Explicit True permits repository Python; explicit False
         overrides the environment. Only opt in for code you trust.
         """
+        if backend == "mlx":
+            from drowse.backends.mlx.session import MLXSessionModel
+
+            if compile or compile_mode is not None or cuda_graphs or dtype or device not in ("auto", "mlx", "mps"):
+                raise BackendError("MLX uses checkpoint precision and Metal without torch compilation")
+            if on_progress is not None:
+                on_progress(f"Loading MLX checkpoint {model_id}")
+            native = MLXBackend(model_id, kv_policy=kv_policy, trust_remote_code=trust_remote_code)
+            if quantize and native.model_info().weight_format != f"mlx-{quantize}":
+                raise BackendError("Select an MLX checkpoint already quantized to the requested precision")
+            return cls(cast(Any, MLXSessionModel(native)), native.tokenizer,
+                       probes=probes, system_prompt=system_prompt, max_tokens=max_tokens, dls=dls,
+                       return_top_k=return_top_k, on_progress=on_progress)
+        if backend != "torch" or kv_policy is not None:
+            raise BackendError("Select torch or mlx. Compressed KV requires mlx")
         model, tokenizer = load_model(
             model_id,
             quantize=quantize,
@@ -244,13 +279,28 @@ class DrowseSession:
         first_param = next(self._model.parameters())
         self._device = first_param.device
         self._dtype = first_param.dtype
+        self.rope_check = rope_batch_row_canary(model)
+        native = getattr(model, "backend", None)
+        self.backend: ModelBackend
+        adapter_manager = AdapterManager
+        if isinstance(native, MLXBackend):
+            from drowse.backends.mlx.session import MLXAdapters
+
+            self.backend = native
+            self._steering: SteeringManager = getattr(model, "steering")
+            self.rope_check.update(supported=True, passed=native.rope_ok)
+            adapter_manager = MLXAdapters
+            self._model_info.update(device="metal", dtype=native.info.weight_format,
+                                    vram_used_gb=native.info.memory_bytes / 1e9)
+        else:
+            self._steering = SteeringManager()
+            self.backend = TorchBackend(model, self._steering, rope_ok=self.rope_check["passed"])
 
         self.config = GenerationConfig(
             max_new_tokens=max_tokens,
             system_prompt=system_prompt,
         )
 
-        self._steering = SteeringManager()
         # Compile / StaticCache / CUDA-graph routing: ``from_pretrained``
         # decides it; a model handed in directly gets ``for_model``'s routing.
         # The persistent offset hooks installed before compiling belong to the
@@ -316,6 +366,9 @@ class DrowseSession:
             model_id=self._model_info["model_id"],
         )
         self._joint_logprob_cache: dict[tuple[str, str], Any] = {}
+        self.adapters = adapter_manager(
+            self._model, exclusive=self._model_exclusive, invalidate=self._invalidate_adapter_caches,
+        )
 
         def _invalidate_tree_analysis_caches(event: Any) -> None:
             if isinstance(event, LoomMutated) and event.op in {
@@ -369,7 +422,7 @@ class DrowseSession:
         self._neutral = NeutralBaseline(
             model=self._model, tokenizer=self._tokenizer, layers=self._layers,
             model_id=self.model_id, exclusive=self._model_exclusive,
-            steered=lambda: self._steering.plan is not None,
+            steered=lambda: self._steering.plan is not None or self.adapters.active,
         )
         # The model's neurons and heads (block description + the neutral
         # unit statistics): unit probes, gates, pushes and ablations.
@@ -388,8 +441,17 @@ class DrowseSession:
         # Corpus generation and the extract/fit/bake glue.  Wired before the
         # probe bootstrap below, which fits stale bundled axes through ``fit``;
         # ``dls`` gates every flat fit's straddle-pruning.
+        def generate_corpus(*args: Any, **kwargs: Any) -> torch.Tensor:
+            generate = getattr(self._model, "generate", None)
+            if not callable(generate):
+                raise UnsupportedBlockError(
+                    "Corpus auto-generation requires a HuggingFace PyTorch model. "
+                    "On MLX, supply explicit corpora with extract_from_corpora."
+                )
+            return cast(torch.Tensor, generate(*args, **kwargs))
+
         self._corpus = CorpusGenerator(
-            lambda *args, **kwargs: self._model.generate(*args, **kwargs),  # pyright: ignore[reportCallIssue]  # transformers stubs don't expose generate
+            generate_corpus,
             self._tokenizer, device=self._device,
             traits=self._chat, scene=lambda: self.scene_grammar,
             model_type=self._renderer.model_type,
@@ -406,7 +468,7 @@ class DrowseSession:
         self._extraction = Extraction(
             self, self.events, self._corpus,
             exclusive=self._model_exclusive,
-            assert_unsteered=self._steering_composer.assert_unsteered,
+            assert_unsteered=self._assert_base_model,
             adopt=self._registry.adopt_fitted,
             evict=self._registry.evict_artifact,
             register_profile=self._registry.put_profile,
@@ -414,7 +476,7 @@ class DrowseSession:
         )
         # Restricted-choice completion scoring (the logit read of a template).
         self._scorer = ChoiceScorer(
-            model=self._model, tokenizer=self._tokenizer,
+            model=self._forward_model, tokenizer=self._tokenizer,
             open_scope=self._steering_composer.open_scope,
             exclusive=self._model_exclusive,
             scene=lambda: self.scene_grammar,
@@ -431,7 +493,7 @@ class DrowseSession:
             tokenizer=self._tokenizer,
             open_scope=self._steering_composer.open_scope,
             exclusive=self._model_exclusive,
-            capture=partial(capture_pooled, self._model, self._layers),
+            capture=lambda ids, **kwargs: capture_pooled(self._forward_model(), self._layers, ids, **kwargs),
             open_triggers=lambda: [
                 entry_trigger(entry)
                 for entry in self._steering_composer.flatten_stack().values()
@@ -465,7 +527,7 @@ class DrowseSession:
             registry=self._registry,
             on_change=lambda names: self._roster.changed(names),
             resolve_profile=self._registry.ensure_profile_registered,
-            assert_unsteered=self._steering_composer.assert_unsteered,
+            assert_unsteered=self._assert_base_model,
             replay=self._token_replay,
             whitener=self._neutral.whitener,
             neutral_means=self._neutral.site_means,
@@ -479,7 +541,7 @@ class DrowseSession:
             SaeRuntime(
                 self,
                 exclusive=self._model_exclusive,
-                assert_unsteered=self._steering_composer.assert_unsteered,
+                assert_unsteered=self._assert_base_model,
             ),
             replay=self._token_replay,
             put_direction=self._registry.put_profile,
@@ -559,7 +621,7 @@ class DrowseSession:
         # Cross-branch joint logprobs: force-replays two loom siblings.
         self._joint_logprobs = JointLogprobReplayer(
             tree=lambda: self.tree,
-            model=self._model,
+            model=self._forward_model,
             tokenizer=self._tokenizer,
             traits=self._chat,
             renderer=self._renderer,
@@ -582,8 +644,9 @@ class DrowseSession:
             prefill_inactive=self._steering_composer.steering_value_prefill_inactive,
             static_cache_active=lambda: self._runtime.static_cache_active,
             default_max_tokens=lambda: self.config.max_new_tokens,
+            sequential=lambda: self.sidecar is not None,
             fast=FastBatchPath(
-                model=lambda: self._model,
+                model=self._forward_model,
                 tokenizer=self._tokenizer,
                 device=self._device,
                 chat_traits=self._chat,
@@ -883,6 +946,19 @@ class DrowseSession:
         op, a generation, or a steering scope is active."""
         return self._neutral.whitener()
 
+    def _forward_model(self) -> torch.nn.Module:
+        """Resolve at call time so temporary LoRA selections also run eagerly."""
+        return self.adapters.model if self.adapters.active else self._model
+
+    def _invalidate_adapter_caches(self) -> None:
+        self._engine.prefix_cache.clear()
+        self._joint_logprob_cache.clear()
+
+    def _assert_base_model(self) -> None:
+        self._steering_composer.assert_unsteered()
+        if self.adapters.active:
+            raise ConcurrentExtractionError("Disable active adapters before producing base model artifacts")
+
     def _mid_generation_phase(self) -> str | None:
         """The phase name while a generation is mid-step, else ``None``."""
         phase = self._engine.phase
@@ -1110,6 +1186,79 @@ class DrowseSession:
         finally:
             self._gen_lock.release()
 
+    @contextmanager
+    def verification_scope(self) -> Iterator[None]:
+        """Reserve the model across an experiment, starting with a clean baseline."""
+        busy = "verification called while another model use is in flight"
+        with self._model_exclusive(busy, phase_msg=busy):
+            self._steering_composer.assert_unsteered()
+            engine = self._engine
+            previous = engine.prefix_cache, engine.last_result, engine.last_per_token_scores
+            sidecar, engine.sidecar = engine.sidecar, None
+            engine.prefix_cache = PrefixCache(self.cache_lineage)
+            try:
+                with self.adapters.use([]), self._registry.temporary_loads():
+                    yield
+            finally:
+                engine.sidecar = sidecar
+                engine.prefix_cache, engine.last_result, engine.last_per_token_scores = previous
+
+    def portable_manifold(self, key: str) -> Manifold:
+        """Resolve the fitted raw frame, even if a folded profile is resident."""
+        self._assert_base_model()
+        if key in self.manifolds:
+            return self.manifolds[key]
+        try:
+            return self.registry.ensure_manifold_loaded(key)
+        except ManifoldNotRegisteredError:
+            if key in self.profiles:
+                return self.registry.fold_probe(key, self.profiles[key])
+            raise
+
+    @staticmethod
+    def anchor_prompts() -> list[str]:
+        """Return only shipped anchor texts, never $DROWSE_HOME overrides.
+
+        The .drowse v2 manifest embeds these texts, so using local overrides
+        could export private prompts.
+        """
+        from importlib.resources import files
+
+        data = files("drowse").joinpath("data")
+        prompts: list[str] = json.loads(data.joinpath("baseline_prompts.json").read_bytes())
+        statements: list[str] = json.loads(data.joinpath("neutral_statements.json").read_bytes())
+        # Preserve the 48-prompt baseline as the prefix for low-rank probes.
+        return list(dict.fromkeys([
+            *prompts, *statements,
+            "The first train leaves at sunrise.", "There are four chairs around the table.",
+            "A kettle sits on the stove.", "The book has a blue cover.",
+            "One kilometer equals one thousand meters.", "Most of the path runs beside the river.",
+            "A week contains seven days.", "The next room contains a piano.",
+        ]))
+
+    def anchor_rows(self, prompts: Sequence[str], layers: Sequence[int]) -> dict[int, torch.Tensor]:
+        """Pool raw anchor texts at their last content token under verification_scope."""
+        from drowse.fit.capture import _encode_and_capture_all_batch, capture_batch_limit
+        from drowse.model.tokens import last_content_index
+
+        model = getattr(self.model, "_orig_mod", self.model)
+        batch_size = min(8, capture_batch_limit(self.model))
+        chunks = []
+        for start in range(0, len(prompts), batch_size):
+            batch = prompts[start:start + batch_size]
+            rendered = []
+            for text in batch:
+                ids = self.tokenizer(text, return_tensors="pt")["input_ids"]
+                if not ids.shape[1]:
+                    raise RequestError("Anchor prompt has no tokens")
+                rendered.append((ids, last_content_index(ids[0].tolist(), self.tokenizer)))
+            rows = _encode_and_capture_all_batch(
+                model, self.tokenizer, batch, [], self.layers, self.device,
+                layer_indices=layers, rendered=rendered,
+            )
+            chunks.append({layer: value.cpu() for layer, value in rows.items()})
+        return {layer: torch.cat([chunk[layer] for chunk in chunks]) for layer in layers}
+
     def extract(
         self,
         concept: str,
@@ -1199,6 +1348,12 @@ class DrowseSession:
         :func:`~drowse.steering.composer.resolve_scope_role`).
         """
         return self._steering_composer.open_scope(value, stacklevel=2)
+
+    def steering_program_json(self, value: "str | Steering") -> str:
+        """Lower one resolved expression without installing its hooks."""
+        with self.verification_scope():
+            scope = self.steering(value)
+            return self._steering_composer.plan_for(scope.entries).program.to_json()
 
     # -- Score entry points --
 
@@ -1312,6 +1467,32 @@ class DrowseSession:
         generation is running (retry when idle).
         """
         self._roster.detach(name)
+
+    @contextmanager
+    def reflex_scope(self) -> Iterator[None]:
+        """Reserve the model for a related group of replays or forks."""
+        busy = "cannot replay or fork while another model use is in flight"
+        with self._model_exclusive(busy, phase_msg=busy):
+            self._steering_composer.assert_unsteered()
+            yield
+
+    @property
+    def token_replayer(self) -> TokenReplayer:
+        """Return the session's replayer for reading the forwards that produced loom tokens."""
+        return self._token_replay
+
+    @contextmanager
+    def compiler_monitor(self, selector: str) -> Iterator[Monitor]:
+        """A private roster for a fitted teacher. Never author a missing selector."""
+        busy = "cannot compile during another model operation"
+        with self._model_exclusive(busy, phase_msg=busy), self.registry.temporary_loads():
+            self._assert_base_model()
+            manifold = self.monitor.manifolds.get(selector)
+            if manifold is None:
+                profile = self.registry.profiles.get(selector)
+                manifold = (self.registry.fold_probe(selector, profile) if profile is not None
+                            else self.registry.ensure_manifold_loaded(selector))
+            yield Monitor({selector: manifold}, whitener=self.whitener, n_layers=len(self.layers))
 
     def _resolve_probe_manifold(self, selector: str) -> "Manifold":
         """Resolve a probe selector to a loaded :class:`Manifold`.
@@ -1519,6 +1700,96 @@ class DrowseSession:
 
     # -- Prefix KV cache --
 
+    def cache_lineage(self, static: bool = False) -> CacheLineageKey:
+        """Identify reusable KV by model, cache settings, rendering and active state.
+
+        Include adapter and sidecar state. Only steering active during prefill
+        contributes program bytes, since decode-only changes leave the prefix intact.
+        """
+        plan = self._steering.plan
+        program = b""
+        if plan is not None and self._steering_composer.steering_active_in_prefill():
+            program = plan.program.to_json().encode()
+        base = getattr(self.model, "_orig_mod", self.model)
+        fingerprint = loaded_model_fingerprint(self.model, self.model_id)
+        generation = getattr(base, "generation_config", None)
+        grammar = self.scene_grammar
+        return CacheLineageKey.build(
+            loaded_model_fingerprint=fingerprint,
+            sidecar=self.sidecar.lineage_digest(fingerprint) if self.sidecar is not None else "",
+            adapters=self.adapters.lineage(), program=program,
+            kv_policy_digest=kv_policy_digest(getattr(self.backend, "kv_policy", None)),
+            kv_policy=json.dumps({
+                "implementation": getattr(generation, "cache_implementation", None) or "default",
+                "config": getattr(generation, "cache_config", None),
+            }, sort_keys=True, default=str),
+            quantization=str(getattr(base, "quantization_method", None)),
+            grammar=grammar.to_json() if grammar else str(self.tokenizer.chat_template),
+            dtype=getattr(self.backend, "cache_dtype", str(next(self.model.parameters()).dtype)), static=static,
+        )
+
+    @property
+    def prefix_cache(self) -> PrefixCache:
+        """Return the active prefix cache, including any temporary cache used by a memory experiment."""
+        return self._engine.prefix_cache
+
+    @property
+    def sidecar(self) -> RegisterSidecar | None:
+        """Return the engine's current register memory, or None when detached."""
+        return self._engine.sidecar
+
+    @contextmanager
+    def memory_scope(self, steering: str | Steering | None = None) -> Iterator[tuple[Any, SteeringManager]]:
+        """Reserve eager forwards under the active adapters, preserving the resident prefix."""
+        busy = "Memory experiment requires an idle model"
+        with self._model_exclusive(busy, phase_msg=busy):
+            self._steering_composer.assert_unsteered()
+            previous = self.prefix_cache
+            self._engine.prefix_cache = PrefixCache(self.cache_lineage)
+            try:
+                with self.steering(steering) if steering else nullcontext():
+                    model = self._forward_model()
+                    yield getattr(model, "_orig_mod", model), self._steering
+            finally:
+                self._engine.prefix_cache = previous
+                self._steering.reset()
+                if self.device.type == "mps":
+                    torch.mps.synchronize()
+
+    def attach_sidecar(
+        self, sidecar: RegisterSidecar | None = None, *, n_slots: int = 16,
+        checkpoint_path: str | Path | None = None, checkpoint_bytes: bytes | None = None,
+    ) -> RegisterSidecar:
+        """Attach a compatible bank, a trained checkpoint, or a fresh zero-readback prototype."""
+        from drowse.errors import MemorySurgeryError
+
+        if sum(x is not None for x in (sidecar, checkpoint_path, checkpoint_bytes)) > 1:
+            raise MemorySurgeryError("Supply only one sidecar, checkpoint path or checkpoint payload")
+        busy = "Cannot attach working memory during generation"
+        with self._model_exclusive(busy, phase_msg=busy):
+            model = self._forward_model()
+            sidecar_final_norm(model)
+            fingerprint = loaded_model_fingerprint(self.model, self.model_id)
+            width = self.model_info["hidden_dim"]
+            source = checkpoint_path if checkpoint_path is not None else checkpoint_bytes
+            if source is not None:
+                sidecar = RegisterSidecar.from_checkpoint(source, model=model, model_fingerprint=fingerprint)
+            elif sidecar is None:
+                sidecar = RegisterSidecar(width, fingerprint, n_slots=n_slots)
+            if sidecar.model_fingerprint != fingerprint or sidecar.d_model != width:
+                raise MemorySurgeryError("Sidecar does not match the loaded model")
+            sidecar.validate_model(model)
+            self._engine.sidecar = sidecar.to(self.device)
+            self.prefix_cache.clear()
+            return sidecar
+
+    def detach_sidecar(self) -> None:
+        """Stop using the attached sidecar without resetting its memory banks."""
+        busy = "Cannot detach working memory during generation"
+        with self._model_exclusive(busy, phase_msg=busy):
+            self._engine.sidecar = None
+            self.prefix_cache.clear()
+
     def cache_prefix(
         self,
         messages: "list[dict[str, str]] | torch.Tensor | None",
@@ -1557,9 +1828,11 @@ class DrowseSession:
            rendered ``input_ids`` to hit; a mismatch silently misses (full
            prefill), never mis-hits.
         """
-        return self._engine.cache_prefix(
-            messages, max_new_tokens=max_new_tokens, prefer_static=prefer_static,
-        )
+        busy = "Cannot prefill a prefix while another model operation is in flight"
+        with self._model_exclusive(busy):
+            return self._engine.cache_prefix(
+                messages, max_new_tokens=max_new_tokens, prefer_static=prefer_static,
+            )
 
     # -- Generation helpers --
 
@@ -1653,6 +1926,7 @@ class DrowseSession:
                 None if raw else self._renderer.resolve_system_prompt(system_prompt)
             ),
             probes=list(self._monitor.probe_names),
+            adapters=self.adapters.receipt(),
         ).with_probe_hashes(self._roster.probe_hash)
         return begin_generation_turn(
             self.tree, input, raw=raw, parent_node_id=parent_node_id,
@@ -1678,6 +1952,7 @@ class DrowseSession:
         gen_seat: str = "assistant",
         append_same_role: bool = True,
         system_prompt: str | None | InheritSystemPrompt = INHERIT_SYSTEM_PROMPT,
+        reflexes: Sequence[ReflexSpec] | None = None,
     ) -> RunSet:
         """Blocking generation.
 
@@ -1728,6 +2003,9 @@ class DrowseSession:
                 span. For a one-shot generation, ``append_same_role=True``
                 reuses a matching leaf and treats its existing text as a
                 forced prefix; fan-out retains sibling branches.
+            reflexes: optional host controls, evaluated after each accepted
+                token. A pause settles the prefix. Resume with fork_from_token
+                using the event position and token_id.
             append_same_role: coalesce a one-shot bare generation into a leaf
                 with the same structural role and role label. Disable for
                 specialist operations whose contract requires a new sibling.
@@ -1739,6 +2017,8 @@ class DrowseSession:
         if n < 1:
             raise GenerationRequestError(f"n must be >= 1, got {n}")
         if n != 1:
+            if reflexes:
+                raise GenerationRequestError("Reflex generation requires n=1")
             return self._batch.fan(
                 input, n=n, steering=steering, sampling=sampling,
                 stateless=stateless, raw=raw, thinking=thinking,
@@ -1759,6 +2039,7 @@ class DrowseSession:
             gen_seat=gen_seat,
             system_prompt=system_prompt,
             append_same_role=append_same_role,
+            reflexes=reflexes,
         )
         node_id = None if stateless else self.tree.active_node_id
         return RunSet([result], node_ids=[node_id], kind="generation")
@@ -1781,6 +2062,7 @@ class DrowseSession:
         gen_seat: str = "assistant",
         append_same_role: bool = True,
         system_prompt: str | None | InheritSystemPrompt = INHERIT_SYSTEM_PROMPT,
+        reflexes: Sequence[ReflexSpec] | None = None,
     ) -> GenerationStream:
         """Streaming generation.  See :meth:`generate` for kwargs.
 
@@ -1807,6 +2089,7 @@ class DrowseSession:
             input,
             live_scores=live_scores,
             live_readouts=live_readouts,
+            reflexes=reflexes,
             steering=steering,
             sampling=sampling,
             stateless=stateless,
@@ -1950,6 +2233,7 @@ class DrowseSession:
         ``2 x n_layers x hidden_size`` of device buffers with them.
         """
         # Hooks and device buffers.
+        self.adapters.close()
         self._steering.clear_all()
         self._steering.detach_compiled_offsets()
         self._runtime.close()

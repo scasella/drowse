@@ -5,7 +5,7 @@ import { refreshSession, sessionState } from "./session.svelte";
 import { refreshCorrelation, refreshManifoldList, refreshVectorList, steerRack, vectorsState } from "./steering.svelte";
 import { userFacingError } from "../runtime/userFacingError";
 
-export const healthState = $state({ busy: false, lastAudit: null as string | null, error: null as string | null });
+export const healthState = $state({ busy: false, lastAudit: null as number | null, error: null as string | null });
 
 export function healthWarnings(): string[] {
   const warnings: string[] = [];
@@ -25,7 +25,7 @@ export function readHealth() {
   return {
     status: !info ? "unavailable" : errors.length ? "degraded" : "ready",
     model_id: info?.model_id ?? null, device: info?.device ?? null, dtype: info?.dtype ?? null,
-    refreshing: healthState.busy, refreshed_at: healthState.lastAudit,
+    refreshing: healthState.busy, refreshed_at: healthState.lastAudit === null ? null : new Date(healthState.lastAudit).toISOString(),
     generation: { active: genStatus.active, finish_reason: genStatus.finishReason, tokens: genStatus.tokensSoFar, max_tokens: genStatus.maxTokens, tokens_per_second: genStatus.tokPerSec, perplexity: geometricMeanPpl(genStatus), measured_steps: genStatus.ppl.count },
     tree: { loaded: loomTree.loaded, nodes: loomTree.nodes.size, revision: loomTree.rev, depth: loomTree.activePath.length },
     artifacts: { available: steerRack.catalog.length, racked: steerRack.entries.size, resident: vectorsState.names.length },
@@ -44,7 +44,7 @@ export async function refreshHealth(): Promise<ReturnType<typeof readHealth>> {
     ]);
     const failure = results.find(result => result.status === "rejected");
     if (failure?.status === "rejected") healthState.error = userFacingError(failure.reason, "Unable to refresh every diagnostic. Reopen the model and try again.");
-    healthState.lastAudit = new Date().toISOString();
+    healthState.lastAudit = Date.now();
   } finally {
     healthState.busy = false;
   }

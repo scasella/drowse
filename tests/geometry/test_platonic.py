@@ -298,8 +298,9 @@ def test_deep_model_keeps_highest_share_layers_with_resolvable_direction_test() 
     assert smaller.n_direction_nulls == 8 and set(smaller.projections) == set(layers)
 
 
-def test_near_collinear_control_does_not_abort_transfer() -> None:
-    g = torch.Generator().manual_seed(12)
+@pytest.mark.parametrize("seed", [1, 12])
+def test_near_collinear_control_does_not_abort_transfer(seed: int) -> None:
+    g = torch.Generator().manual_seed(seed)
     rows = torch.randn(96, 8, generator=g)
     metric = LayerWhitener.from_neutral_activations({0: rows}, {0: torch.zeros(8)})
     host: Any = SimpleNamespace(model_id="target", layers=[0], whitener=metric, verification_scope=nullcontext,
@@ -312,9 +313,14 @@ def test_near_collinear_control_does_not_abort_transfer() -> None:
     report = transport_portable_pack(host, bundle)
     standalone = replace(bundle, projections={0: stable}, direction_null_projections={})
     assert report.direction_null_scores == [transport_portable_pack(host, standalone).pearson]
-    with pytest.raises(AlignmentError, match="Unstable target frame") as exc:
+    with pytest.raises(AlignmentError) as exc:
         transport_portable_pack(host, replace(bundle, projections={0: unstable}))
-    assert exc.value.user_message()[0] == 422
+    # Rounding the nearly singular Gram matrix to fp32 can trip Cholesky
+    # or the subsequent orthonormality check, depending on the CPU.
+    assert exc.value.user_message() in {
+        (422, "Training anchors collapse at target L0"),
+        (422, "Unstable target frame at L0"),
+    }
 
 
 def test_shared_prompt_geometry_is_insufficient() -> None:

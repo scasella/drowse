@@ -8,6 +8,9 @@ name: Release
 on:
   push:
     branches: [main]
+    # A fork can lack all upstream tags even when its version is unchanged.
+    # Only changes to the version source can request a new release.
+    paths: [pyproject.toml]
 
 # One release at a time: two version bumps back to back queue rather than race
 # for the same tag.

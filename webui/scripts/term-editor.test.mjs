@@ -233,10 +233,11 @@ try {
     "a bare gate is the response's own window, so the chip says only the gate");
   assert.equal(terms.triggerWord({ trigger: "THINKING", gate: { probe: "jlens/storm", op: ">", threshold: 0.1 } }), "thinking while storm > 0.1");
   assert.deepEqual([terms.whenChoice("AFTER_N"), terms.whenChoice("FIRST_N"), terms.whenChoice("AFTER")], ["TOKENS", "TOKENS", "AFTER"]);
-  assert.deepEqual(terms.strengthDial("default/emotions", entry, 0.5), { value: 0.35, min: 0, max: 1, step: 0.05, shared: false },
+  assert.deepEqual(terms.strengthDial("default/emotions", entry, 0.5), { value: 0.35, min: 0, max: 1, step: 0.01, shared: false },
     "a curved term slides toward its position only: composition refuses a negative along");
   assert.deepEqual(terms.strengthDial("jlens/storm", { mode: "jlens", ablate: false, alpha: 0.3 }, 0.5), { value: 0.3, min: -1, max: 1, step: 0.05, shared: false });
   assert.equal(terms.strengthDial("default/honest", { mode: "subspace" }, 0.7).shared, true);
+  assert.equal(terms.strengthDial("default/honest", { mode: "subspace" }, 0.04).step, 0.01);
   assert.deepEqual([terms.strengthDial("jlens/storm", { mode: "jlens", ablate: true, alpha: 0.4 }, 0.5).min, terms.strengthSays("jlens/storm", { mode: "jlens", ablate: true, alpha: 0.4 }, 0.4)], [-1, "40% of it"],
     "an atom's removal is signed: below zero it adds to the component");
   assert.equal(terms.strengthDial("default/honest", { mode: "subspace" }, -0.7).min, -2, "the shared flat strength pushes away below zero");
@@ -374,14 +375,21 @@ try {
   const style = editor.slice(editor.indexOf("<style>"));
   assert.deepEqual([...style.matchAll(/^\s*\.dial \{([^}]*)\}/gm)].map((m) => m[1].trim()), ["display: flex; align-items: center; gap: var(--s4); min-width: 0;"]);
   assert.match(style, /\.position \.dial \{ display: grid;/);
-  // Wave 5, at 375 px: the open editor ran past the screen in a workbench that does not scroll
-  // (Done unreachable), and "+ Steer" sat past the chip strip's scrolled edge. At phone width the
-  // editor scrolls on its own and "+ Steer" sticks to the strip's end.
+  // A tall editor used to push Send and Done past a non-scrolling workbench, even
+  // at 1280x720. The dock now reserves a separate row for the composer at all widths.
   {
     const bar = readFileSync(new URL("../src/panels/RecipeBar.svelte", import.meta.url), "utf8");
-    const phone = bar.slice(bar.indexOf("@media (max-width: 720px)"));
-    assert.match(phone, /\.editor \{[^}]*max-height: \d+dvh;[^}]*overflow-y: auto;/);
-    assert.match(phone, /\.dw-recipe > \.dw-add \{[^}]*position: sticky; right: 0;/);
+    const chat = readFileSync(new URL("../src/panels/Chat.svelte", import.meta.url), "utf8");
+    assert.match(chat, /\.dock \{[^}]*grid-template-rows: minmax\(0, 1fr\) auto;[^}]*max-height:/);
+    assert.match(chat, /\.dock-tools \{[^}]*overflow-y: auto;/);
+    assert.match(chat, /\.dock-tools \{[^}]*overflow-anchor: none;/);
+    assert.match(chat, /termOpen\.name !== null && dockTools\) dockTools\.scrollTop = 0/);
+    assert.match(bar, /onintroend=.*showDial/);
+    assert.match(chat, /class="dock-tools"[^]*<RecipeBar \/>[^]*<\/div>\s*<form\s+id="conversation-composer"/);
+    assert.match(bar, /\.dw-recipe \{ position: sticky; top: 0;/);
+    assert.match(bar, /\.chips \{[^}]*overflow-x: auto;/);
+    assert.match(bar, /class="chips">[^]*<\/div>\s*\{#if runtimeClient\.verify\?\.compare[^]*class="dw-add"/);
+    assert.doesNotMatch(bar, /\.dw-add \{[^}]*position: sticky;/);
   }
   console.log("Term editor: the layer clause, unit terms, slens terms, where a term acts, the chips' words, the snapshot rows and Escape's order passed");
 } finally { await server.close(); }

@@ -97,7 +97,7 @@
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
-    void run(kind === "checkpoint" ? "Loading checkpoint…" : "Importing state…", async () => {
+    void run(kind === "checkpoint" ? "Opening register file…" : "Importing state…", async () => {
       const encoded = await fileToBase64(file);
       status = kind === "checkpoint"
         ? await service.attach({ checkpoint_base64: encoded })
@@ -275,26 +275,29 @@
         <button class="dw-text" {disabled} onclick={() => run("Resetting…", async () => { status = await service.reset(); })}>Reset registers and slots</button>
         <button class="dw-text" {disabled} onclick={() => run("Detaching…", async () => { status = await service.detach(); })}>Detach sidecar</button>
       </div>
+    {:else if status?.sidecar_unavailable}
+      <p class="meta">{status.sidecar_unavailable}. Load a supported PyTorch model to open saved memory.</p>
     {:else}
       <p class="meta">Memory is shared across this server session. Save state before detaching to keep it.</p>
-      <b>RegisterLoRA v4.1</b>
+      <b>Open saved memory</b>
+      <p class="meta">A saved prototype reopens on the same model with its original bank size. For trained memory, open the RegisterLoRA v4.1 checkpoint first, then choose Import state.</p>
       <div class="line">
-        <label class="file">Upload trained checkpoint
-          <input type="file" accept=".safetensors" aria-label="RegisterLoRA v4.1 checkpoint (.safetensors)"
-            {disabled} onchange={event => upload(event.currentTarget, "checkpoint")} />
+        <label class="file">Open state or checkpoint
+          <input type="file" accept=".safetensors" aria-label="Open state or RegisterLoRA v4.1 checkpoint (.safetensors)"
+            disabled={disabled || !status} onchange={event => upload(event.currentTarget, "checkpoint")} />
         </label>
       </div>
       <form class="line" onsubmit={event => {
         event.preventDefault();
-        void run("Loading checkpoint…", async () => {
+        void run("Opening register file…", async () => {
           status = await service.attach({ checkpoint_path: checkpointPath.trim() });
         });
       }}>
-        <label>Server checkpoint path
-          <input name="checkpoint_path" type="text" required maxlength="4096" placeholder="/path/to/checkpoint.safetensors"
+        <label>Server path to state or checkpoint
+          <input name="checkpoint_path" type="text" required maxlength="4096" placeholder="/path/to/memory.safetensors"
             bind:value={checkpointPath} {disabled} />
         </label>
-        <button class="dw-quiet" disabled={disabled || !checkpointPath.trim()}>Load checkpoint path</button>
+        <button class="dw-quiet" disabled={disabled || !status || !checkpointPath.trim()}>Open server file</button>
       </form>
       <b>Untrained prototype</b>
       <p class="meta">The prototype starts with zero readback and leaves logits unchanged.</p>

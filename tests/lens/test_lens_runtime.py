@@ -1024,6 +1024,33 @@ def test_live_lens_readout_step_reads_latest_slices() -> None:
         assert spread >= 0.0
 
 
+def test_authored_and_live_share_one_packed_display_transfer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Authored token display used to copy values, IDs and aggregate separately."""
+    from drowse.lens import instrument
+
+    s = LensHarness()
+    s.lens.fit(_PROMPTS)
+    s.lens.enable_live(layers=[0, 1])
+    hidden = {layer: torch.randn(6) for layer in (0, 1)}
+    s.capture = FakeCapture(hidden)
+    original = instrument.pack_readout_rows_to_host
+    transfers: list[tuple[int, ...]] = []
+
+    def pack(*rows: torch.Tensor) -> torch.Tensor:
+        result = original(*rows)
+        transfers.append(tuple(result.shape))
+        return result
+
+    monkeypatch.setattr(instrument, "pack_readout_rows_to_host", pack)
+    live = s.lens.live_readout_step(top_k=3)
+    authored = s.lens.authored_capture(hidden, top_k=3)
+    assert live is not None and authored is not None
+    assert live == authored[:3]
+    assert transfers == [(8, 3), (8, 3)]
+
+
 def test_live_lens_readout_step_avoids_float64_for_mps_compatibility(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1067,6 +1094,36 @@ def test_jlens_row_selector_avoids_copy_for_identity_and_contiguous_rows() -> No
         gathered.untyped_storage().data_ptr()
         != tensor.untyped_storage().data_ptr()
     )
+
+
+def test_live_projection_is_reused_only_on_its_own_forward(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import drowse.lens.instrument as instrument
+
+    s = LensHarness()
+    s.lens.fit(_PROMPTS)
+    s.lens.enable_live(layers=[0, 1])
+    hidden = {0: torch.randn(6), 1: torch.randn(6)}
+    s.capture = FakeCapture(hidden)
+    expected = s.lens.live_readout_step(top_k=3)
+    calls = []
+    original = instrument.transport_rows
+
+    def count(j: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
+        calls.append(h.shape[0])
+        return original(j, h)
+
+    monkeypatch.setattr(instrument, "transport_rows", count)
+    s.lens.prepare_live_rows(3, hidden)
+    assert calls == [2]
+    assert s.lens.live_readout_step(top_k=3, step_id=3) == expected
+    assert calls == [2]
+    # A suppressed delimiter can skip the token tap for a forward.
+    s.lens.prepare_live_rows(4, hidden)
+    s.capture = FakeCapture({0: -hidden[0], 1: -hidden[1]})
+    assert s.lens.live_readout_step(top_k=3, step_id=5) != expected
+    assert calls == [2, 2, 2]
 
 
 def test_live_lens_step_normalizes_once_across_all_consumers(

@@ -82,24 +82,24 @@ def test_generation_returns_large_alternative_counts_up_to_vocabulary(count: int
     )]),
 ])
 @pytest.mark.parametrize("forced", [0, 2])
-@pytest.mark.parametrize("top_p", [1.0, 0.6])
+@pytest.mark.parametrize("top_p,temperature", [(1.0, 1.0), (0.6, 1.0), (1.0, 0.0)])
 @pytest.mark.parametrize("logprobs,want_ppl", [(None, True), (0, False), (3, True)])
 def test_generation_metadata_preserves_probability_units(
-    device: str, forced: int, top_p: float, logprobs: int | None, want_ppl: bool,
+    device: str, forced: int, top_p: float, temperature: float, logprobs: int | None, want_ppl: bool,
 ):
     logits = torch.tensor([[[2.0, 1.0, 0.0, -3.0]]], device=device)
     model = FakeLogitsModel(lambda _ids: logits.clone(), with_past_key_values=True,
         config=SimpleNamespace(vocab_size=4), generation_config=SimpleNamespace(eos_token_id=3))
     events = []
     ids = generate_steered(cast(Any, model), cast(Any, MetadataTokenizer()), torch.tensor([[0]], device=device),
-        GenerationConfig(max_new_tokens=1, temperature=1.0, top_k=2, top_p=top_p),
+        GenerationConfig(max_new_tokens=1, temperature=temperature, top_k=2, top_p=top_p),
         GenerationState(), forced_prefix=[forced], seed=7, logprobs=logprobs,
         want_perplexity=want_ppl, on_token=lambda *event: events.append(event))
     assert ids == [forced]
     assert len(events) == 1
     _, _, token_id, selected, alternatives, perplexity, _ = events[0]
     assert token_id == forced
-    support = [1.0] if top_p < 1 else [math.e / (math.e + 1), 1 / (math.e + 1)]
+    support = [1.0] if top_p < 1 or temperature == 0 else [math.e / (math.e + 1), 1 / (math.e + 1)]
     expected_selected = math.log(support[0]) if forced == 0 else None
     if logprobs is None or expected_selected is None:
         assert selected is None

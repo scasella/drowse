@@ -4,28 +4,38 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
-Drowse is a local workbench for mechanistic interpretability on large language
-models.
+Steer a local language model, then measure what changed. Drowse can show the
+same prompt answered three ways, let you pick a reply blind, and trace a
+particular word back to the layers where steering changed its odds.
 
-It comes with a local dashboard, along with a Python API, and a server compatible
-with both OpenAI and Ollama.
+Use the dashboard, Python, or the OpenAI- and Ollama-compatible server.
+Steering applies per call and leaves the model weights intact.
 
 ## Quick start
 
-The PyPI distribution name is `drowse.ai`; the Python import and CLI are
-`drowse`.
+For a small first run, install `drowse.ai` and load a chat model with
+`-p none`. This skips the initial probe fits. The command and Python import
+are both `drowse`.
 
 ```bash
 pip install drowse.ai
-drowse serve google/gemma-3-4b-it
+drowse serve HuggingFaceTB/SmolLM2-360M-Instruct -p none
 ```
 
-Open [http://localhost:8000](http://localhost:8000).
+Open [Workbench](http://localhost:8000) and choose **Make it playful**.
 
-The first launch downloads the model and fits the 17 bundled concept probes. This
-can take a while; they get stored in `~/.drowse/` for future launches.
+1. Select **Prepare humor** if prompted. This fits a single direction on
+   your model. You can also compare the plain prompt and instruction alone.
+2. Turn on **Blind review** and select **Compare replies**. Pick an answer
+   to reveal which intervention produced it.
+3. Select a token in any answer. Read the chance of that exact token under
+   each condition. Choose **Trace → Each layer** before a run for a finer map.
+4. Use **Save HTML** to take the interactive result offline, or **Save JSON**
+   to keep the machine-readable data. Both include the prompts and outputs.
 
-For NVIDIA CUDA:
+For the full dashboard, leave off `-p none`. The first run downloads any
+missing weights and fits the 17 bundled concept probes. Fits are cached under
+`~/.drowse/`. On NVIDIA CUDA you can also install the CUDA and flash extras.
 
 ```bash
 pip install "drowse.ai[cuda,flash]"
@@ -44,8 +54,8 @@ independent of it.
 
 ## The dashboard
 
-The server dashboard has seven rooms. The browser edition hides **Memory**
-when its runtime lacks the service. Header search (⌘K) finds any room, tool or kind
+The server dashboard has eight rooms. Other runtimes show **Compare** and
+**Memory** when they implement those services. Header search (⌘K) finds any room, tool or kind
 of steering by what it does ("fit a lens", "steer a neuron"). The workbench is
 where you talk to the model: the thread (the
 path you are on through the conversation, and your earlier chats), the page
@@ -95,6 +105,8 @@ token in the other.
 
 | Room | Purpose |
 |---|---|
+| **Workbench** | Write messages, build a steering recipe and branch a conversation |
+| **Compare** | Test a fresh prompt, trace steering effects or [choose a strength on held-out examples](#compare-replies-and-calibrate-steering) |
 | **Units** | The neurons and heads strongest at the token (or at their peak over the reply), a whole layer at once, and the chosen unit's activity, writes, Push and Silence |
 | **Lens** | Each layer at the token through both lenses (what the S lens reads, what the R lens says, weighted by depth), steered or not, with lens probes and optional per-token LoRA collision shading |
 | **Probes** | The linear probes and vectors (the value at the token, the trace over the conversation), then the manifolds (where the token sits in the fitted geometry), then SAE features |
@@ -118,8 +130,9 @@ These end-to-end workflows cover the core features implemented in `scasella/drow
 
 1. **Find the safe steering range (Stability Envelope):** Click **+ Steer** to add your fitted concept chip, open its chip editor, and click **Scan safe α** (sweeps `0` to `1` in `0.1` steps on two default prompts, coloring the slider track with safe, caution, and collapse zones; for custom prompts or ranges use `drowse experiment envelope`).
 2. **Read the boundaries:** Drowse tracks KL drift, trigram repetition, and baseline-relative entropy (`entropy_floor=0.5`, `entropy_floor_ratio=0.4`) so confident low-entropy answers aren't misflagged as collapse. Pick a safe `α` below the collapse cliff.
-3. **Prove it beats noise (99-Null Arena):** Click the fitted probe in the Workbench Inspector to open its drawer, find **Behavioral test**, set **Steering scale (α)** (default `0.25`), enter a prompt plus first/contrast answers, and click **Test vs. 99 randoms** (or run `drowse experiment null-test`). Each null matches the target's Mahalanobis norm on the neutral span (`K = 99`, smallest one-sided `p = 0.01`).
-4. **Rule out prompt/order bias (CLI/API):** For high-stakes claims, run `drowse experiment counterbalanced --protocol crossed_s4` or `multi_foil` to verify the effect holds across flipped orderings and distractors (`Δ_specific`).
+3. **Prove it beats noise (99-Null Arena):** Click the fitted probe in the Workbench Inspector to open its drawer, find **Behavioral test**, set **Steering scale (α)** (default `0.25`), enter a prompt plus first/contrast answers, and click **Test vs. 99 randoms** (or run `drowse experiment null-test`). When related tests are on record the verdict uses the corrected p-value. Each null matches the target's Mahalanobis norm on the neutral span (`K = 99`, smallest one-sided `p = 0.01`).
+4. **Prove it's this concept (Rivals):** In the same section click **Test vs. other concepts** (or run `drowse experiment rivals`). It steers with each of your other fitted concepts at the same strength and shows which ones move the answer as much.
+5. **Rule out prompt/order bias (CLI/API):** For high-stakes claims, run `drowse experiment counterbalanced --protocol crossed_s4` or `multi_foil` to verify the effect holds across flipped orderings and distractors (`Δ_specific`).
 
 **Practical outcome:** A calibrated safe coefficient (`α`) and statistical evidence that your steering direction causes a real, specific behavioral shift.
 
@@ -790,6 +803,143 @@ old default of 100 documents needs `--prompts 100` (which adds the `mid`
 site) or `-f` to replace it. Run `drowse <verb> -h` and
 `drowse <verb> <subcommand> -h` for the complete flag surface.
 
+### Compare replies and calibrate steering
+
+**Compare → Replies** runs a standalone experiment. Start from an example,
+bring a draft and recipe from the Workbench strip, or use **Open setup** to
+load a JSON setup or the settings in a report. Loading never runs the model.
+The experiment leaves the thread and draft alone. **Use in Workbench** applies
+the recipe to future replies.
+
+**Use with the API** turns one condition into a JSON body or a cURL example
+for Drowse's OpenAI or Ollama endpoint. Pick **Full study** for the native
+verification request. Compatibility endpoints use the server's active
+model settings, including any adapters and default steering. The native
+experiment isolates the conditions. The same examples work in exported
+reports, where the sample address defaults to loopback on port 8000.
+
+The CLI uses the same inputs. This example fits one bundled direction, writes
+the raw measurements and an interactive report, then repeats the experiment.
+
+```bash
+model=HuggingFaceTB/SmolLM2-360M-Instruct
+drowse manifold fit default/humorous.serious -m "$model"
+drowse experiment compare "$model" \
+  "Explain why a cat might push a mug off the table. Answer in one sentence." \
+  -S "0.12 default/humorous.serious%humorous" \
+  --instruction "Use a playful, humorous tone." --trace bands \
+  -o replies.json --html replies.html --blind-html review.html
+drowse experiment compare "$model" --spec replies.json -j
+```
+
+**Ask someone to judge the replies.** Open `review.html` or choose **Save
+blind review** in the dashboard. The file shows the prompt and shuffled,
+unlabeled answers. The reader can pick an answer, mark no preference or
+reveal without choosing. **Save review as text** records the order,
+preference, answers and setup. No vote is sent anywhere. The full report
+is inside the file, so share it only with people who may read all the inputs.
+
+**Already have a JSON result?** Turn a saved comparison or calibration
+into an offline report without a model download, server or new inference.
+This works with a full result from the API, `-o`, `-j` or **Save JSON**.
+The command checks the report structure. It cannot authenticate the
+measurements. A setup alone contains no results to display.
+
+```bash
+drowse experiment report replies.json --html results.html --blind-html blind.html
+```
+
+Use `--html` alone for a calibration. For replies you can also request
+just `--blind-html`. Give each output a separate path from the input file.
+
+The original and steered runs share a prompt. The instruction-only run
+prepends the instruction and a blank line to the user text. Omit either
+intervention for two replies. Each run starts fresh with no conversation,
+custom system prompt, cast defaults, active adapters or memory register.
+Role-changing steering is refused in chat mode. Use `--raw` for base models.
+The default is greedy decoding, up to 96 tokens. A positive `--temperature`
+uses the same seed for each condition. Set `--max-tokens` from 1 to 128.
+
+**How to read a token.** Every answer is replayed under every condition.
+At token 11 of the steered answer, all columns use its first ten answer
+tokens, even if the original answer took a different turn. Ranks, entropy
+and KL use the full vocabulary before sampling. The table displays the observed
+token, leading alternatives and large probability changes. The first change
+in the written answer and the largest change in the distribution can differ.
+Cached generation and full replay can also differ at low precision.
+
+**How to read the layer map.** `--trace bands` groups active layers by thirds
+of model depth. `--trace layers` runs one extra replay per active layer.
+Each row omits steering writes at those layers while retaining the rest of
+the composed program. The displayed difference is the probability with
+all writes minus the probability without that group, in percentage points
+(pp). Choose a row and drag along it or use the arrow keys to inspect a
+token. **Next flip** jumps to a position where leaving that group out
+changed the leading prediction. Layers and gates can interact. Adding the
+rows is invalid.
+The API and CLI default to `off`. The dashboard starts with thirds.
+
+**Compare → Find strength** searches for a recipe on tuning examples, then
+tests that single choice on separate prompts. The bundled
+[email exercise](drowse/data/formal-openings.json) asks whether a model
+prefers “Dear” over “Hi” or “Hey” and checks four unrelated controls.
+
+```bash
+drowse manifold fit default/formal.casual -m "$model"
+drowse experiment calibrate "$model" -o search.json --html search.html
+# A CI check can also require a two-point advantage over prompting.
+drowse experiment calibrate "$model" search.json --min-advantage 0.02 --check -j
+```
+
+- Set `selector` to one unconditional fitted push. Supply 1–16 distinct,
+  nonzero `alphas`. `scan_bands` tests the selected layers together and their
+  nonempty, distinct intersections with the three depth bands.
+- Give each split (`tune` and `holdout`) at least one `target` and one
+  `preserve` case, 4–64 cases in all. Each case has a unique `prompt`,
+  `preferred` opening and `other` opening. Spaces and case matter.
+  One token sequence cannot be a prefix of the other.
+- Each score is the preferred opening's joint probability divided by the sum
+  for both openings. Length affects this measure. A result about greetings
+  says nothing by itself about the quality of the rest of an email.
+- By default, mean target probability must rise at least 5 pp (`min_gain=0.05`)
+  and no control may lose more than 3 pp (`max_drop=0.03`). A previously winning
+  control must stay ahead. Baseline misses are reported separately.
+  An optional `instruction` supplies a prompt-only comparison. `min_advantage`
+  requires an additional margin over it on both splits.
+- The smallest absolute strength that passes wins. Ties favor fewer layers,
+  then higher mean gain, then input order. If nothing qualifies, the holdout
+  stays unscored. A failed holdout ends the search. `--check` exits 1 for
+  either outcome and still emits the report. Use new held-out prompts after
+  you change a study in response to its results.
+
+The two experiment commands and `manifold fit` also take `--backend mlx`.
+Use the same checkpoint, backend, fit and gate probes for a repeat.
+`--html` files include the viewer, inputs, model identity and measurements.
+For local checkpoints the report includes the directory name and model
+fingerprint and omits the parent path.
+Open them in a browser without a running server. Anyone with the file can
+read those contents. For an audit of supported metrics, see
+[witness bundles](#witness-bundles-and-model-x-ray).
+
+In Python, the functions return typed reports. Fit the directions above first.
+
+```python
+from drowse import DrowseSession
+from drowse.verify import CalibrationSpec, CompareSpec, calibrate_steering, compare_replies
+
+with DrowseSession.from_pretrained("HuggingFaceTB/SmolLM2-360M-Instruct", probes=[]) as session:
+    report = compare_replies(session, CompareSpec(
+        prompt="Why do cats knock things off tables?",
+        steering="0.12 default/humorous.serious%humorous",
+        instruction="Give a playful answer.",
+        trace="bands",
+    ))
+    print(report.replies[1].text)
+    result = calibrate_steering(session, CalibrationSpec.example())
+    if result.outcome == "passed" and result.selected is not None:
+        print(result.candidates[result.selected].steering)
+```
+
 ### Steering verification
 
 Use one fitted, unconditional push selector for a scan or null test. A layer
@@ -831,6 +981,26 @@ controls. The envelope runs the actual curved steering. With 99 controls the
 smallest possible one-sided p-value is 0.01. A verdict applies to this score,
 selector and dose.
 
+Every null test is logged per model in `trials.jsonl` under `$DROWSE_HOME`,
+without its prompts. When a test shares its target or its metric with earlier
+ones, the command also prints a Holm-corrected p-value and how many nulls it
+would take to pass. `drowse experiment trials MODEL` lists them all.
+
+**Rivals.** Random writes are easy to beat. This runs the other concepts
+fitted for your model at the same dose, on the same metric file.
+
+```bash
+drowse experiment rivals MODEL formal.casual --prompts margin.json
+drowse manifold isolate formal_only formal.casual -m MODEL
+```
+
+The `as fitted` column shows how far each concept moves the log odds. The
+`isolated` column repeats it after removing everything the other concepts
+explain. `NONSPECIFIC` means the metric does not separate your concept from
+the rest, whatever its p-value. `manifold isolate` saves the isolated part as
+a vector you can steer with. Isolation can also remove a real effect that the
+concept shares with its neighbors, so check both columns.
+
 **Counterbalanced protocols.** Supply an array of items. Crossed S4 requires
 correct recall and foil tracking under both destination mappings in both
 clause orders. Each S2 rate checks both mappings within one order.
@@ -852,8 +1022,8 @@ entity families. Both the bootstrap interval and the sign flips operate on
 families. Up to 16 families the test enumerates every sign assignment, then
 uses seeded Monte Carlo for larger sets.
 
-The native POST routes are `/drowse/v1/verify/envelope`, `/drowse/v1/verify/null-test`
-and `/drowse/v1/verify/counterbalanced`. The Python functions live in
+The native POST routes are `/drowse/v1/verify/envelope`, `/drowse/v1/verify/null-test`,
+`/drowse/v1/verify/rivals` and `/drowse/v1/verify/counterbalanced`. The Python functions live in
 `drowse.verify`. Dashboard actions require the local HTTP runtime.
 
 ### Witness bundles and model X-Ray
@@ -1039,6 +1209,13 @@ The same `drowse serve` process exposes four surfaces on one port:
 Interactive OpenAPI documentation is available at
 [http://localhost:8000/docs](http://localhost:8000/docs).
 
+POST a saved Compare setup to `/drowse/v1/verify/compare` or
+`/drowse/v1/verify/calibrate` for the same JSON report as the CLI. Request
+`Accept: text/event-stream` for `progress` and a final `done` or `error`
+event. Disconnecting a stream stops a run without a request ID. With
+`X-Drowse-Request-Id`, the server finishes the run and keeps a receipt at
+`GET /drowse/v1/operations/{id}`. Read that receipt before retrying.
+
 ### OpenAI client
 
 ```python
@@ -1214,6 +1391,7 @@ differences compare greedy paths up to their common length.
 zero readback. Each forward updates it from the final norm. For trained
 RegisterLoRA v4/v4.1 weights, use
 `bank = session.attach_sidecar(checkpoint_path="trained.safetensors")`.
+
 The prompt reads the previous state, then updates the associative memory
 and scalar registers once. Decode reuses the same query. To ingest a chunk
 without generating, call `bank.ingest_tokens(session.model, input_ids)`.
@@ -1225,6 +1403,11 @@ and `bank.load_state(path)` transfer only state (16,428 bytes before headers
 for the default trained configuration). Drowse checks the model and checkpoint
 on restore. Portable SDK states lack these bindings, so select the matching
 checkpoint before importing them.
+
+In **Memory → Open state or checkpoint**, select a saved prototype on
+the same model to restore it directly. Drowse detects 16 or 32 slots.
+For a trained bank, open the checkpoint first, then choose **Import state**.
+The CLI equivalent is `drowse memory sidecar load PATH`.
 
 The CLI uploads local files. The dashboard also accepts server paths.
 Set `DROWSE_SIDECAR_ROOT` to confine them to a directory. It defaults to

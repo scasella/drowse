@@ -185,6 +185,11 @@ def test_static_plan_rides_the_compiled_offsets():
     offsets = plan.static_offsets()
     assert offsets is not None
     assert torch.equal(buffers[0], offsets[0])
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with mgr.omit_writes([0]):
+            assert mgr.plan is plan and not buffers[0].any()
+            raise RuntimeError("interrupted")
+    assert torch.equal(buffers[0], offsets[0])
 
 
 def test_static_steerable_false_for_gated_subspace():

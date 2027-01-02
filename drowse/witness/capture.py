@@ -215,6 +215,8 @@ def capture_null_arena(host: Any, selector: str, *, scorer: Any, **options: Any)
             recorder.append(row, steering)
             return value
 
+        # Record the trial under the caller's metric, not this wrapper.
+        observe.__wrapped__ = scorer  # type: ignore[attr-defined]
         result = run_null_arena(host, selector, scorer=observe, **options)
         evidence.summary = {k: v for k, v in result.to_dict().items() if k not in {"selector", "alpha", "seed"}}
         return result, evidence

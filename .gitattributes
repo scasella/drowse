@@ -1,2 +1,3 @@
 # Vite's generated runtime includes significant whitespace in a template literal.
 drowse/web/dist/assets/*.js whitespace=-trailing-space
+drowse/web/dist/assets/drowse-report.html whitespace=-trailing-space

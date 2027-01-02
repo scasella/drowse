@@ -31,7 +31,8 @@ residual.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -944,6 +945,35 @@ class SteeringManager:
         self.plan = None
         self._state.frame = (EVERY_ROW,)
         self._state.feet = []
+
+    @contextmanager
+    def omit_writes(self, layers: Sequence[int]) -> Iterator[None]:
+        """Temporarily silence *lowered* writes during an exclusive replay.
+
+        Re-scoping the recipe instead would normalize its gains over a new
+        layer set. Leave the plan and the controls intact, including probe
+        reads. The caller holds the model lock and never swaps the plan.
+        """
+        omitted = set(layers)
+        with ExitStack() as undo:
+            self.reset()
+            undo.callback(self.reset)
+            for index in omitted:
+                hook = self.hooks.get(index)
+                if hook is not None:
+                    undo.callback(hook.recompose, hook.ops)
+                    hook.recompose(())
+                if self.uses_compiled_offsets and index in self._compiled_offsets:
+                    offset = self._compiled_offsets[index]
+                    undo.callback(offset.copy_, offset.clone())
+                    offset.zero_()
+            for (layer, _), site in self.unit_hooks.items():
+                if layer in omitted:
+                    # The two sites have different op types. Keep each typed
+                    # tuple paired with its owner, without reordering hooks.
+                    undo.callback(site.recompose, site.ops)  # type: ignore[arg-type]
+                    site.recompose(())
+            yield
 
     def all_fast_path(self) -> bool:
         """True iff no transient steering hook is attached.

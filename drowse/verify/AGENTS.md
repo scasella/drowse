@@ -9,11 +9,17 @@ receipts without importing this package.
 | Module | Owns |
 |---|---|
 | `errors.py` | `VerifyError` and its subclasses, `nonblank` |
+| `comparison.py` | `CompareSpec`, `compare_replies`, full-vocabulary same-prefix comparisons and layer effects |
+| `calibration.py` | `CalibrationSpec`, `calibrate_steering`, input isolation, choice scores and selection |
+| `depth.py` | Thirds of model depth intersected with actual layers |
 | `envelope.py` | `EnvelopeHost`, `EnvelopeThresholds`, `EnvelopePoint`, `StabilityEnvelope`, `evaluate_stability_envelope` |
 | `nulls.py` | `TargetHost`, `NullHost`, `resolve_target`, `matched_nulls`, `make_scorer`, `run_null_arena`, `NullArenaResult` |
+| `rivals.py` | `run_rivals`, `RivalReport`, `LogOddsScorer`, `fitted_concepts`, `isolate_target`, `judge` |
+| `isolate.py` | `isolate_writes`, `Isolation`, the joint Mahalanobis solve |
+| `trials.py` | `Trial`, `Family`, the per-model test log and Holm correction |
 | `counterbalanced.py` | `ChoiceHost`, `CrossedS4Item` / `MultiFoilItem`, their results and evaluators, `parse_items`, `evaluate_items` |
 
-Envelope and arena hold `verification_scope()` over the whole experiment.
+Comparison, calibration, envelope and arena hold `verification_scope()` over the whole experiment.
 `DrowseSession` reserves the model, asserts unsteered, suspends adapters and
 sidecar, isolates the prefix cache and temporary registry loads and restores
 the engine's cache, last result and per-token scores on exit. The choice
@@ -25,6 +31,42 @@ can narrow those layers. An affine position writes its coordinates times the
 basis. A curved one's directional reference is the chord from the neutral
 foot. The scan steers the actual position, the arena tests the chord through
 the same linear profile path as its controls.
+
+## Compare
+
+`compare_replies` always runs the original. Steering and a written instruction
+are independent arms. Only the latter prepends the instruction followed by
+two newlines to the user text. Raw mode bypasses the chat template.
+Reject role overrides in chat mode and unresolved gates before the first
+decode. Seed and temperature affect sampling only. Restore the caller's
+torch random state. Probability vectors use `conditions` order.
+
+Replay each distinct answer under every condition. Retain raw IDs and scores
+of the observed token, the leading alternatives and large probability changes.
+KL is `KL(condition ‖ base)` over the whole vocabulary. The observed rank is
+one plus the count strictly ahead. The layer trace uses the steered answer
+only. Its deltas compare full steering to `omit_writes` on an already composed
+program. Changing layer clauses would renormalize the remaining writes.
+Each row also keeps the leading token ID, display text and log probability
+with those writes omitted. Reports keep the model fingerprint and either the
+Hub ID or the local checkpoint's basename.
+
+`CalibrationSpec.example()` and the dashboard share `drowse/data/formal-openings.json`.
+Check prompt uniqueness after normalization and rendering, including the
+instruction control. Both splits need targets and controls. Compare the
+two disjoint openings by their summed log probabilities (`prob_sum`).
+The gain is the mean target probability change. Each control must stay
+within budget and a previous lead must remain strict. Report existing misses.
+The optional `min_advantage` compares gain with the instruction on the same split.
+
+Select from tuning scores by absolute strength, layer count, descending gain
+and input order. Score the chosen recipe once on held-out prompts. A miss
+ends the run. With no selection there are no held-out forwards. Check the
+stop signal between jobs and publish a complete report only. JSON and HTML
+reports are measurements, separate from the sealed witness protocols.
+Offline `experiment report` validates finite measurements, condition columns,
+layer traces, the tuning grid and case indices with the same report models.
+This checks structure only. It never opens a session or scores a holdout.
 
 ## Stability envelope
 
@@ -72,6 +114,41 @@ Positive lift with p ≤ 0.01 gives `VERIFIED_CAUSAL`, positive lift with
 `INDISTINGUISHABLE_FROM_NULL`. Ties count against the target. Fewer than
 99 controls cannot reach the first verdict. It concerns this scorer and null.
 
+## Rivals and isolation
+
+A matched random write is a weak opponent. `run_rivals` scores the other
+fitted concepts at the target's per-layer Mahalanobis dose, both poles each,
+as fitted and isolated. The default roster is every raw fit with one or two
+nodes. Baked directions are derived, so leave them out. A default rival that
+is stale, misses a target layer or has |cosine| > 0.999 is reported in
+`skipped`, and the target's own manifold is left out. An explicit one that cannot resolve raises. Choice scorers are read
+as log odds because restricted probability saturates and strong rivals tie.
+
+`MATCH_RATIO` is 0.5. `SPECIFIC` has no rival at half the target's lift.
+`ENTANGLED` has one, but the isolated target still leads every isolated rival
+two to one. Otherwise `NONSPECIFIC`, or `NO_LIFT` at or below zero. These are
+effect-size ratios on one metric. Do not present them as significance tests.
+
+`isolate_writes` removes every other direction in one solve and restores the
+original norm. It raises `IsolationError` (422) when under `MIN_UNIQUE` of the
+squared norm is left at a layer. `session.isolate` saves the result through
+`Extraction.publish_direction` as a baked `local/<name>` with method
+`isolate`. Isolation can also remove a concept's real effect when that effect
+rides the shared part, so compare both columns.
+
+## Trials
+
+`run_null_arena` appends each test to `models/<safe>/trials.jsonl` unless
+`record=False`. Witness replay passes that, and witness capture records the
+caller's metric. Log the scorer's digest and never its prompts. `name_target`
+gives one direction one name, because the CLI resolves `default/formal.casual`
+where a probe's selector says `formal.casual%formal`. A hypothesis
+is target, metric, alpha, seed and layers. Rerunning it with more nulls
+replaces the earlier run. A new seed is a new test. `family_of` applies Holm
+over every trial sharing the target or the metric. The arena's own verdict
+stays uncorrected because witness metrics must reproduce it. A damaged line
+raises, since skipping it would shrink the family. A failed write only warns.
+
 ## Crossed S4 and Multi-Foil
 
 Each item × template context counts once. Keep history and assistant slot
@@ -103,8 +180,8 @@ metric's `WhitenerError` are 400. Infeasible comparisons raise
 `NullArenaError` (422).
 
 `server/verify_routes.py` registers POST under `/drowse/v1/verify/` for
-`envelope`, `null-test` and `counterbalanced`. `capture=true` retains evidence
-and returns a `result_id` for witness sealing. CLI (`cli/verbs/experiment.py`)
+`envelope`, `null-test`, `rivals` and `counterbalanced`. `capture=true` retains
+evidence and returns a `result_id` for witness sealing, except on `rivals`. CLI (`cli/verbs/experiment.py`)
 
 ```
 drowse experiment envelope MODEL SELECTOR [--prompts TEXT...] [--alphas GRID]

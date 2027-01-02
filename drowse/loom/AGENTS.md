@@ -218,6 +218,11 @@ buffer and aborted the server). `forward(node_id, raw_index, run=…)` hands a
 
 `drive_segments` returns the last model output unless a capture tap stopped
 the forward. `TokenReplayer.next_logits` takes its last logit row.
+`TokenReplayer.response_logits` takes a standalone prompt and fixed answer
+IDs. It collects every predicting row from the last prompt position onward,
+across the same segments, gate reads and timing windows as node replay.
+The optional `omit_layers` silences only the selected layers' writes for
+one replay. This is the read path for `verify.compare_replies`.
 `TokenReplayer.capture_rows` collects just the producing rows for the turn
 at selected layers in one segmented replay. With no steering manager and
 one rest segment containing the pool index, `capture_pooled` tries the

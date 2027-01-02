@@ -107,6 +107,25 @@ def test_token_direction_can_restrict_layers() -> None:
     assert torch.allclose(dirs[1], unembed[5] @ J[1])
 
 
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable")
+@pytest.mark.parametrize("vocab", [49152, 151936, 49151])
+def test_mps_readout_preserves_ids_at_tile_boundaries_and_ties(vocab: int) -> None:
+    from drowse.lens.jlens import readout_topk
+
+    gen = torch.Generator().manual_seed(5)
+    scores = torch.randint(0, 2000, (12, vocab), generator=gen).float()
+    scores[0].fill_(1)
+    scores[1, [0, 255, 256, 257, vocab - 1]] = 5000
+    scores[2, -10:] = 3000
+    scores = scores.to("mps")
+    for k in (1, 3, 8, 16, 64):
+        expected = scores.topk(k, dim=-1)
+        values, ids = readout_topk(scores, k)
+        assert torch.equal(values, expected.values)
+        assert torch.equal(ids, expected.indices)
+
+
 def test_topk_probabilities_matches_full_softmax() -> None:
     """The selected-column shortcut agrees with a full softmax, and reports
     the same unit ``readout_probabilities`` does — the one lens unit."""

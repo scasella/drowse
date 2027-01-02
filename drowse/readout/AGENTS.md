@@ -187,7 +187,9 @@ count; `ingest_persistent` does it on the persistent path); `FULL` does not, so
 pooling indexes its stack directly. `install_persistent_capture_hooks` covers
 every layer and runs before `torch.compile`; `ingest_persistent` replays the
 same retention and sink post-forward. Prompt rows (`set_prompt_positions`)
-exist only on transient hooks. `attach_batch_tail` is the `generate_batch`
+exist only on transient hooks. A contiguous span is copied directly. A
+disjoint selection shares one index tensor per device across all layers.
+`attach_batch_tail` is the `generate_batch`
 `[B, D]` ring; `is_transient()` is the compiled-clean routing gate.
 
 ## The Monitor

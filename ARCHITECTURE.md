@@ -472,7 +472,20 @@ approximates drowse's injection.
 
 ### 13.1 Phase 1 · Verification
 
-[Verification](drowse/verify/AGENTS.md) measures three different properties.
+[Verification](drowse/verify/AGENTS.md) compares interventions on a clean
+model inside `verification_scope()`. `compare_replies` writes one response
+per condition and uses `TokenReplayer.response_logits` to evaluate each
+condition on each distinct answer path with the same raw token IDs.
+A depth trace disables writes in the installed program so that mean-one
+share normalization stays fixed elsewhere.
+
+`calibrate_steering` scores disjoint tuning and held-out examples with
+`score_choices`. Only tuning scores can select a recipe. The optional
+instruction margin, target gain, control loss and lead checks apply again
+on the held-out set, once. The server and CLI accept the same specs as
+Python. The offline HTML export renders the dashboard's result panels
+without a runtime or model.
+
 A stability envelope generates at each α, then replays the same token IDs
 under the push and the baseline. The KL direction is steered to base.
 KL, repetition and entropy are token-weighted. The safe range starts at

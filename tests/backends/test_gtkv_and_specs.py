@@ -400,6 +400,9 @@ def test_mlx_pooled_replay(mlx_decoder: _Decoder, tmp_path: Any, monkeypatch: py
     steered = replay(532)
     assert [c.kwargs["logits_to_keep"] for c in forward.call_args_list] == [0, 0, 1]
     assert not torch.equal(steered[0], actual[0])
+    with pytest.raises(RuntimeError, match="interrupted"), model.steering.omit_writes([0]):
+        assert torch.equal(replay(532)[0], actual[0])
+        raise RuntimeError("interrupted")
     for i, row in replay(532, model.steering).items():
         assert torch.equal(steered[i], row)
     model.steering.clear_all()

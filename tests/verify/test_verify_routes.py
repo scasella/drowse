@@ -120,6 +120,42 @@ def test_verify_round_trip(tiny_session: Any, app_client: Any) -> None:
         assert res.status_code == 200 and res.json()["protocol"] == protocol and field in res.json()
 
 
+def test_null_test_response_counts_related_tests(tiny_session: Any, app_client: Any, isolated_home: Path) -> None:
+    register_vectors(tiny_session, "one", "two")
+    client = app_client(tiny_session)
+    question = {"prompts": ["Q"], "positive": "yes", "negative": "no", "n_nulls": 2}
+
+    def family(**body: Any) -> dict[str, Any]:
+        res = client.post(BASE + "null-test", json={**question, **body})
+        assert res.status_code == 200, res.text
+        return res.json()["family"]
+
+    alone = family(selector="one")
+    assert alone.pop("adjusted_p") >= 1 / 3
+    assert alone == {"size": 1, "level": 0.05, "survives": False, "nulls_needed": 19}
+    assert family(selector="two")["size"] == 2
+    # Neither evidence capture nor more nulls makes it another test.
+    captured = family(selector="two", capture=True, n_nulls=3)
+    assert captured["size"] == 2 and captured["nulls_needed"] == 39
+    assert family(selector="two", positive="maybe")["size"] == 2
+
+
+def test_rivals_route(tiny_session: Any, app_client: Any) -> None:
+    register_vectors(tiny_session, "one", "two", "three")
+    client = app_client(tiny_session)
+    body = {"selector": "one", "prompts": ["Q"], "positive": "yes", "negative": "no"}
+    res = client.post(BASE + "rivals", json={**body, "against": ["two", "three"]})
+    assert res.status_code == 200, res.text
+    report = res.json()
+    assert {r["selector"] for r in report["rivals"]} == {"two", "three"}
+    assert report["metric"] == "log odds" and report["matching"] <= 2
+    assert [r["lift"] for r in report["rivals"]] == sorted((r["lift"] for r in report["rivals"]), reverse=True)
+    # Nothing else is fitted here, and there is no evidence to capture.
+    assert client.post(BASE + "rivals", json=body).status_code == 400
+    assert client.post(BASE + "rivals", json={**body, "against": []}).status_code == 400
+    assert client.post(BASE + "rivals", json={**body, "capture": True}).status_code == 400
+
+
 def test_cli_negative_range_and_invalid_spec(tmp_path: Path) -> None:
     grid = "-0.5:1.0:0.15"
     assert parse_args(["experiment", "envelope", "m", "target", "--alphas", grid]).alphas == grid

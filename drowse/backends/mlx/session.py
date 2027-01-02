@@ -6,7 +6,8 @@ the capture list are hook sites, with no shadow copy of decoder weights.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -44,6 +45,22 @@ class MLXSteering(SteeringManager):
         super().reset()
         if self.backend.executor:
             self.backend.executor.reset()
+
+    @contextmanager
+    def omit_writes(self, layers: Sequence[int]) -> Iterator[None]:
+        """Replay a subset of the already weighted program, just as torch does."""
+        executor = self.backend.executor
+        if executor is None:
+            yield
+            return
+        self.reset()
+        original = executor.layers
+        try:
+            executor.layers = {i: ops for i, ops in original.items() if i not in layers}
+            yield
+        finally:
+            executor.layers = original
+            self.reset()
 
     @property
     def is_active(self) -> bool:

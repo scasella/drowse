@@ -466,6 +466,9 @@ class GenerationEngine:
         #: Session default for ``SamplingConfig.return_top_k`` (a per-call
         #: value > 0 wins; the sampler bounds it by the candidate pool).
         self.default_return_top_k = max(0, int(default_return_top_k))
+        # Verification compares explicit settings on the base model. A cast can
+        # otherwise supply even a stop string, role label or logit bias.
+        self.use_cast = True
         #: The decode loop's mutable state (finish reason, emit map, stop).
         self.state = GenerationState()
         #: The lifecycle phase (``IDLE`` between generations).
@@ -629,7 +632,7 @@ class GenerationEngine:
         """
         tree = self._session.tree
         cast_recipe: Recipe | None = None
-        if not raw:
+        if not raw and self.use_cast:
             member = tree.cast.get(_seat_label(sampling, gen_seat) or gen_seat)
             cast_recipe = member.recipe if member is not None else None
         anchor: Recipe | None = None

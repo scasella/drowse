@@ -470,6 +470,26 @@ def transport_rows(
         return torch.bmm(jacobian_rows, hidden.unsqueeze(-1)).squeeze(-1)
 
 
+def readout_topk(scores: torch.Tensor, k: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Exact top-k per vocabulary row, with a smaller MPS selection problem.
+
+    A global winner must be among the k winners of its own tile. Keep tiles
+    in vocabulary order so equal scores retain the device's tie ordering.
+    Only the display selection is tiled. Normalization and layer aggregates
+    always use the complete vocabulary.
+    """
+    if (
+        scores.device.type != "mps" or scores.ndim != 2 or not 1 <= k <= 16
+        or scores.shape[1] < 16384 or scores.shape[1] % 128
+    ):
+        return scores.topk(k, dim=-1)
+    tile = 256 if scores.shape[1] % 256 == 0 else 128
+    values, offsets = scores.unflatten(-1, (-1, tile)).topk(k, dim=-1)
+    top, selected = values.flatten(1).topk(k, dim=-1)
+    ids = offsets.flatten(1).gather(1, selected) + (selected // k) * tile
+    return top, ids
+
+
 def topk_probabilities(
     logits: torch.Tensor, k: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -482,7 +502,7 @@ def topk_probabilities(
     ``readout_probabilities`` produces and every other lens surface reports.
     """
     logits_f = logits.float()
-    vals, idxs = logits_f.topk(k, dim=-1)
+    vals, idxs = readout_topk(logits_f, k)
     vals = (vals - logits_f.logsumexp(dim=-1, keepdim=True)).exp()
     return vals, idxs
 

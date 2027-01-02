@@ -4,7 +4,8 @@ import type {
   MemoryStatus, StateExport, ReplayParity, TransplantResult,
   AdapterComparison, AdapterInfo, AdapterList, CollisionReport, LeakageReport, WeightAudit,
   AuditTicketJSON, WitnessSealJSON, WitnessVerificationJSON, WitnessReplayJSON, AttestationJSON, ModelXRayJSON,
-  CorrelationData, CrossedS4JSON, MultiFoilJSON, NullArenaJSON, StabilityEnvelopeJSON,
+  CorrelationData, CrossedS4JSON, MultiFoilJSON, NullArenaJSON, RivalReportJSON, StabilityEnvelopeJSON,
+  CalibrationSpec, CalibrationReport, CompareSpec, ComparisonReport,
   CreateDiscoverManifoldRequest,
   CreateManifoldFromTemplateRequest,
   CreateManifoldRequest,
@@ -732,6 +733,8 @@ export interface InstalledInstrumentPackActivationResult {
 
 /** Optional local-model experiments. Hosted and fake runtimes can omit this service. */
 export interface RuntimeVerifyService {
+  compare?(body: CompareSpec, progress?: (message: string) => void, signal?: AbortSignal): Promise<ComparisonReport>;
+  calibrate?(body: CalibrationSpec, progress?: (message: string) => void, signal?: AbortSignal): Promise<CalibrationReport>;
   envelope(body: {
     capture?: boolean;
     selector: string; prompts: string[]; alphas?: string | number[]; max_tokens?: number;
@@ -742,6 +745,10 @@ export interface RuntimeVerifyService {
     selector: string; alpha?: number; n_nulls?: number; seed?: number; layers?: number[] | string;
     template?: string; value?: string; prompts?: string[]; positive?: string; negative?: string; probe?: string;
   }): Promise<NullArenaJSON>;
+  rivals?(body: {
+    selector: string; alpha?: number; against?: string[]; layers?: number[] | string;
+    template?: string; value?: string; prompts?: string[]; positive?: string; negative?: string; probe?: string;
+  }): Promise<RivalReportJSON>;
   counterbalanced(body: {
     capture?: boolean;
     protocol: "crossed_s4" | "multi_foil"; items: Record<string, unknown>[]; steering?: string;
@@ -879,7 +886,7 @@ export const RUNTIME_SERVICE_METHODS = Object.freeze({
   compiler: Object.freeze({ distill: true, backfill: true, divergence: true }),
   adapters: Object.freeze({ list: true, load: true, update: true, unload: true, audit: true, compare: true, collide: true, leakage: true }),
   witness: Object.freeze({ seal: true, openAudit: true, verify: true, replay: true, sign: true, xray: true, download: true, uploadAudit: true }),
-  verify: Object.freeze({ envelope: true, nullTest: true, counterbalanced: true }),
+  verify: Object.freeze({ compare: true, calibrate: true, envelope: true, nullTest: true, rivals: true, counterbalanced: true }),
   sessions: Object.freeze({
     health: true,
     operationStatus: true,

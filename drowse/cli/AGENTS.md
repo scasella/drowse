@@ -61,7 +61,7 @@ exactly one JSON document (`emit_json`).
 
 ## Config loading
 
-`-c/--config PATH` (repeatable) and `-s/--strict` ride `serve`, `experiment` and
+`-c/--config PATH` (repeatable) and `-s/--strict` ride `serve`, model-backed experiments and
 `witness replay`. `effective_config(args, *, default_max_tokens=1024, yaml_vectors=False)` composes
 `$DROWSE_HOME/config.yaml` (if present) then each `-c` file field by field, later wins
 (`vectors` replaced, not concatenated). Precedence: CLI > YAML > runner default.
@@ -92,7 +92,7 @@ from `device`, `dtype`, `quantize`, `system_prompt`, `max_tokens`, `dls = not --
 `compile`, `cuda_graphs`, `return_top_k`, closed on exit.
 
 - `serve`, `experiment fan` and `experiment transcript run` pass `roster=True`.
-  `experiment xray` and `witness replay` pass `roster=bool(args.probes)`.
+  `experiment compare|calibrate|xray` and `witness replay` pass `roster=bool(args.probes)`.
   With the roster enabled, unset `-p` or `all` gives `None` (tagged concept axes plus
   already-fitted bundled multi-node manifolds), `none` or empty `[]`, categories verbatim.
   Everything else constructs with `probes=[]`, which also skips construction-time neutral
@@ -100,7 +100,7 @@ from `device`, `dtype`, `quantize`, `system_prompt`, `max_tokens`, `dls = not --
 - `-d/-q/--dtype` (`MODEL_LOAD`) apply to `serve`,
   `manifold extract|generate|fit|compile|platonic-transfer`, `pack export archive`,
   `witness replay`, `template score`, `lens fit|top|decompose`, `sae train`,
-  `unit read|top|find|stats|transfer-circuit` and every `experiment` verb.
+  `unit read|top|find|stats|transfer-circuit` and every model-backed experiment.
   `manifold transfer` has none but loads
   a model (default device and dtype) when it must capture a missing neutral cache. `--dtype`
   is long-only and reaches the loader and the model-source fingerprint, so fit identity
@@ -153,7 +153,8 @@ affine fit folds.
 ## `serve` startup
 
 `--backend torch` is the default. `--backend mlx` uses checkpoint precision
-on Metal. `--kv-policy default` leaves KV unchanged and `gt-kv-4bit` passes
+on Metal. `manifold fit` and `experiment compare|calibrate` share the
+`BACKEND` argument with `serve`. `--kv-policy default` leaves KV unchanged and `gt-kv-4bit` passes
 a `GTKVPolicy` for MLX full attention. After the bind check,
 `--remote HTTPS_ORIGIN` starts `ModalProxy` with `DROWSE_REMOTE_API_KEY`
 and skips local model setup. It requires loopback, no positional model
@@ -311,9 +312,28 @@ loom sibling per grid row with `-S` composed under each. `transcript run` prints
 `Transcript.replay` fail-fast (the library's `isolate=True` is not exposed). `naturalness`
 prints `fit.naturalness.evaluate` and runs without a probe roster.
 
+- `compare MODEL PROMPT` or `compare MODEL --spec FILE` compares standalone
+  replies with `-S` and/or `--instruction`. `--trace bands|layers` replays the
+  steered reply with one group of writes omitted at a time. Defaults to `off`.
+  `--blind-html FILE` writes a separate review with shuffled answers and a
+  local reveal. It contains the full report, just as `--html FILE` does.
+- `calibrate MODEL [SPEC_JSON]` runs a split calibration study. With no file
+  it loads `CalibrationSpec.example()`. `--min-advantage` sets the required
+  gain over prompting, as a fraction. `--check` exits 1 unless the selected
+  recipe passes on the held-out cases. Both study commands accept prior
+  report JSON as setup and write `-o FILE` (JSON) and `--html FILE` (offline).
+- `report REPORT_JSON` rebuilds `--html FILE` and/or `--blind-html FILE`
+  from a complete, versioned result without configuration, model loading
+  or scoring. Only comparisons support blind review. Keep every input and
+  output path distinct across all three commands.
 - `envelope` scans one selector over `--alphas` and `--prompts`.
   `null-test` compares its lift to random writes using `--template` with
   optional `--value` or a `--prompts` JSON file with prompts and two completions.
+  It prints the p-value corrected for the recorded tests it shares a target or
+  metric with, and `-j` adds it as `family`.
+- `rivals` takes the same metric options and compares the selector with other
+  fitted concepts (`--against`, default all). `trials MODEL` lists recorded
+  null tests without loading the model.
 - `counterbalanced` scores a JSON spec under `crossed_s4` or `multi_foil`.
   `xray` runs selected model checks with optional `--html` and `--seal`.
 - `backfill` replays a probe on a saved tree path and writes the tree to

@@ -131,9 +131,50 @@ def test_checkpoint_attach_import_detach(tiny_session: Any, app_client: Any, tmp
 def test_sidecar_http_refuses_mlx(tiny_session: Any, app_client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     client = app_client(tiny_session)
     monkeypatch.setattr(tiny_session, "_forward_model", lambda: SimpleNamespace(backend="mlx", config=tiny_session.model.config))
+    assert "PyTorch" in client.get("/drowse/v1/memory/status").json()["sidecar_unavailable"]
     for body in ({}, {"checkpoint_base64": base64.b64encode(trained_checkpoint()).decode()}):
         response = client.post("/drowse/v1/memory/sidecar/attach", json=body)
         assert response.status_code == 422 and "PyTorch" in response.json()["detail"]
+    assert tiny_session.sidecar is None
+
+
+@pytest.mark.parametrize("slots", [16, 32])
+def test_open_saved_prototype_from_picker_or_path(
+    tiny_session: Any, app_client: Any, slots: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DROWSE_SIDECAR_ROOT", str(tmp_path))
+    sidecar = tiny_session.attach_sidecar(n_slots=slots)
+    sidecar.slots[0, 0] = 0.5
+    state = sidecar.export_state()
+    encoded = base64.b64encode(state).decode()
+    path = tmp_path / "memory.safetensors"
+    path.write_bytes(state)
+    tiny_session.detach_sidecar()
+    client = app_client(tiny_session)
+    prefix = "/drowse/v1/memory/sidecar/"
+    for field, value in [("checkpoint_path", str(path)), ("checkpoint_base64", encoded),
+                         ("safetensors_base64", encoded)]:
+        response = client.post(prefix + "attach", json={field: value})
+        assert response.status_code == 200, response.text
+        assert response.json()["sidecar"] == sidecar.telemetry()
+        assert response.json()["sidecar_unavailable"] is None
+        assert client.post(prefix + "detach").status_code == 200
+    previous = tiny_session.attach_sidecar()
+    damaged = base64.b64encode(state[:-1] + bytes([state[-1] ^ 1])).decode()
+    for invalid in ({"checkpoint_base64": damaged},
+                    {"checkpoint_base64": encoded, "safetensors_base64": encoded},
+                    {"n_slots": 48 - slots, "safetensors_base64": encoded}):
+        assert client.post(prefix + "attach", json=invalid).status_code == 422
+        assert tiny_session.sidecar is previous
+
+
+def test_trained_state_requires_its_checkpoint(tiny_session: Any, app_client: Any) -> None:
+    raw = tiny_session.attach_sidecar(checkpoint_bytes=trained_checkpoint()).export_state()
+    tiny_session.detach_sidecar()
+    client = app_client(tiny_session)
+    response = client.post("/drowse/v1/memory/sidecar/attach",
+                           json={"checkpoint_base64": base64.b64encode(raw).decode()})
+    assert response.status_code == 422 and "checkpoint first" in response.json()["detail"]
     assert tiny_session.sidecar is None
 
 

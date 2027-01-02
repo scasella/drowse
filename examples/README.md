@@ -14,7 +14,15 @@ dependencies in the research extra:
 pip install -e ".[research]"
 ```
 
-All examples use `google/gemma-3-4b-it` by default. Please override with `--model` if you would like to try a different architecture on them.
+The scripts default to `google/gemma-3-4b-it`. Use `--model` to change the architecture.
+
+For a first controlled experiment, follow the [comparison walkthrough](../README.md#compare-replies-and-calibrate-steering).
+The CLI, dashboard and `CalibrationSpec.example()` all start from the
+[same ten cases](../drowse/data/formal-openings.json). Copy that JSON to try
+your own task or use **Compare → Find strength → Save setup**.
+To read saved results without loading weights, run
+`drowse experiment report result.json --html result.html`.
+For a reply comparison, add `--blind-html review.html` to invite a blind pick.
 
 - **[`sweep_alpha.py`](sweep_alpha.py)**: extract a concept manifold, sweep its
   steering coefficient, and print deterministic generations.

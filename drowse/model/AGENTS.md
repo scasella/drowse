@@ -154,6 +154,10 @@ forward: final norm (a sibling of the block list), OPT `project_out`, head,
 Cohere `logit_scale` or Falcon-H1 `lm_head_multiplier`, Granite
 `logits_scaling`, then the `final_logit_softcapping` tanh cap. A model whose
 forward ignores `past_key_values` is handled in `generation/decode.py`.
+For multi-row inference through a large, plain bias-free MPS linear head,
+`_project` batches independent vocabulary blocks as views of the weight.
+Every dot product includes the entire hidden dimension. Custom, hooked
+and biased heads run through the model's module.
 
 ## Blocks and units (`blocks.py`, `units.py`)
 

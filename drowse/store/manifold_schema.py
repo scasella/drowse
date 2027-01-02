@@ -108,6 +108,7 @@ METHOD_FIT_MODES: dict[str, frozenset[str]] = {
     "manifold_discover_sae": frozenset({"pca", "spectral", "auto"}),
     "manifold_procrustes_transfer": FIT_MODES_ALL,
     "merge": frozenset({"baked"}),
+    "isolate": frozenset({"baked"}),
 }
 
 NODE_KINDS = ("abstract", "concrete", "custom")
@@ -567,7 +568,7 @@ class ManifoldSidecar:
     format_version: int = MANIFOLD_FORMAT_VERSION
     name: str
     # ``manifold_pca`` / ``manifold_sae`` (authored), ``manifold_discover_*``
-    # (discover), ``manifold_monopolar*`` (1-node ray), ``merge`` (baked),
+    # (discover), ``manifold_monopolar*`` (1-node ray), ``merge`` / ``isolate`` (baked),
     # ``manifold_procrustes_transfer`` (cross-model transfer).
     method: str
     drowse_version: str
@@ -621,7 +622,7 @@ class ManifoldSidecar:
     # Per-node role / kind provenance, aligned with ``node_labels``.
     node_roles: list[str | None] = field(default_factory=list)
     node_kinds: list[str | None] = field(default_factory=list)
-    # Merge provenance (``method == "merge"`` only).
+    # Merge or isolate provenance. ``bake_policy`` is merge only.
     components: Optional[dict[str, Any]] = None
     bake_policy: Optional[str] = None
     # Cross-model transfer provenance (``manifold_procrustes_transfer`` only).

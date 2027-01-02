@@ -59,6 +59,7 @@ from drowse.lens.jlens import (
     aggregate_readout_tensors_from_probabilities,
     pack_readout_rows_to_host,
     readout_probabilities,
+    readout_topk,
     resolve_token_atom,
     token_readout_rows,
     transport_rows,
@@ -2641,6 +2642,36 @@ class LensInstrument:
         )
         return {"measurements": measurements}
 
+    @staticmethod
+    def _live_logits(
+        state: Mapping[str, Any], rows: list[tuple[int, torch.Tensor, int]],
+    ) -> torch.Tensor:
+        J = select_rows(state["J_stack"], [row for _layer, _hidden, row in rows])
+        # transport_rows promotes the whole stack to fp32 in one call.
+        H = torch.stack([hidden for _layer, hidden, _row in rows])
+        return state["readout"](transport_rows(J, H))
+
+    def prepare_live_rows(self, step_id: int, latest: Mapping[int, torch.Tensor]) -> None:
+        """Queue the ungated live projection before the geometry read synchronizes.
+
+        The token tap uses the same step-keyed rows as it would after a gate.
+        No host read or publication here. If a delimiter skips the tap, the
+        next forward discards its rows before allocating the next matrix.
+        """
+        state = self._measurement_live()
+        if state is None or not self.active_for_generation:
+            return
+        self.step_stash = None
+        rows = [
+            (layer, latest[layer], state["layer_rows"][layer])
+            for layer in state["layers"] if layer in latest
+        ]
+        if rows:
+            self.step_stash = {
+                "step": step_id, "layers": tuple(row[0] for row in rows),
+                "logits": self._live_logits(state, rows), "prepared": True,
+            }
+
     def live_readout_step(
         self, *, top_k: int = 8, step_id: int = -1,
     ) -> (
@@ -2663,7 +2694,6 @@ class LensInstrument:
         idempotent, and ``step_id < 0`` never matches) and the layer sets
         overlap.
         """
-        runtime = self.runtime
         state = self._measurement_live()
         if state is None or not self.active_for_generation:
             return None
@@ -2686,6 +2716,9 @@ class LensInstrument:
         if not layers_present:
             return None
         stash = self.step_stash
+        if stash is not None and stash.get("prepared"):
+            # A display-only projection need not survive the next model call.
+            self.step_stash = None
         logits: torch.Tensor | None = None
         probabilities: torch.Tensor | None = None
         cached_logits: dict[int, torch.Tensor] = {}
@@ -2724,19 +2757,7 @@ class LensInstrument:
                 if layer not in cached_logits
             ]
             if missing:
-                J_stack: torch.Tensor = state["J_stack"]
-                J = select_rows(
-                    J_stack,
-                    [row for _layer, _hidden, row in missing],
-                )
-                H = torch.stack(
-                    [
-                        hidden.to(torch.float32)
-                        for _layer, hidden, _row in missing
-                    ],
-                    dim=0,
-                )
-                computed = state["readout"](transport_rows(J, H))
+                computed = self._live_logits(state, missing)
                 if not cached_logits and len(missing) == len(layers_present):
                     logits = computed
                 else:
@@ -2818,11 +2839,29 @@ class LensInstrument:
                     input_block = self._input_block(specs, latest, only=input_missing)
         else:
             self.last_step_readings = None
-        # Display scores are per-layer softmax probabilities — the one
-        # strength unit every lens surface reports (softmax is monotone, so
-        # the top-k selection is unchanged from the raw-logit ranking).
+        out, agg, token_ids, fresh = self._display_rows(
+            layers_present, probabilities, top_k, input_block,
+        )
+        input_have.update(fresh)
+        if input_missing:
+            self._input_stash_put(step_id, input_missing, input_have)
+        if input_have:
+            self.last_step_readings = {**(self.last_step_readings or {}), **input_have}
+        return out, agg, token_ids
+
+    def _display_rows(
+        self, layers_present: list[int], probabilities: torch.Tensor, top_k: int,
+        input_block: _InputBlock | None,
+    ) -> tuple[
+        dict[int, list[tuple[str, float]]],
+        list[LensAggregateRow],
+        dict[int, list[int]],
+        dict[str, ScalarReading],
+    ]:
+        """Pack per-layer cards, aggregate and S probes once for either token source."""
+        runtime = self.runtime
         k = min(max(int(top_k), 0), int(probabilities.shape[-1]))
-        vals, idxs = probabilities.topk(k, dim=-1)
+        vals, idxs = readout_topk(probabilities, k)
         depth_tensor = runtime.depth_tensor(layers_present, probabilities.device)
         agg_idxs, agg_stats = aggregate_readout_tensors_from_probabilities(
             probabilities,
@@ -2834,6 +2873,7 @@ class LensInstrument:
         # shared MPS-safe helper and synchronize once.
         n_layers = len(layers_present)
         readout_rows = (vals, idxs, agg_stats, agg_idxs.reshape(1, -1))
+        readings: dict[str, ScalarReading] = {}
         if input_block is None:
             host = pack_readout_rows_to_host(*readout_rows)
         else:
@@ -2843,13 +2883,7 @@ class LensInstrument:
             )
             split = (2 * n_layers + 4) * k
             host = flat[:split].reshape(2 * n_layers + 4, k)
-            input_have.update(input_block.readings(
-                flat[split:].reshape(input_block.values.shape),
-            ))
-        if input_missing:
-            self._input_stash_put(step_id, input_missing, input_have)
-        if input_have:
-            self.last_step_readings = {**(self.last_step_readings or {}), **input_have}
+            readings = input_block.readings(flat[split:].reshape(input_block.values.shape))
         host_rows = host.tolist()
         all_vals = host_rows[:n_layers]
         all_idxs = host_rows[n_layers:2 * n_layers]
@@ -2872,7 +2906,7 @@ class LensInstrument:
             )
             for j in range(k)
         ]
-        return out, agg, token_ids
+        return out, agg, token_ids, readings
 
     # ------------------------------------------------------- authored prefill
 
@@ -2910,22 +2944,10 @@ class LensInstrument:
         readings = self.score_probes_from_rows(
             layers=layers, probabilities=probabilities,
         ) if specs else {}
-        readings.update(self._input_readings(specs, hidden))
-        k = min(max(int(top_k), 0), int(probabilities.shape[-1]))
-        values, indices = probabilities.topk(k, dim=-1)
-        value_rows = values.detach().to("cpu").tolist()
-        id_rows = indices.detach().to("cpu").tolist()
-        per_layer: dict[int, list[tuple[str, float]]] = {}
-        token_ids: dict[int, list[int]] = {}
-        for row, layer in enumerate(layers):
-            per_layer[layer] = [
-                (runtime.decode_id(int(tid)), float(value))
-                for value, tid in zip(value_rows[row], id_rows[row], strict=True)
-            ]
-            token_ids[layer] = [int(tid) for tid in id_rows[row]]
-        aggregate = runtime.aggregate_rows(
-            None, layers, top_k=k, probabilities=probabilities,
+        per_layer, aggregate, token_ids, input_readings = self._display_rows(
+            layers, probabilities, top_k, self._input_block(specs, hidden),
         )
+        readings.update(input_readings)
         return per_layer, aggregate, token_ids, readings
 
 

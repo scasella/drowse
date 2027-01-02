@@ -1144,7 +1144,7 @@ def test_a_curved_reading_depends_on_its_state_alone():
 
 # ========================================== aggregate-only tail capture ===
 
-def test_prompt_capture_retains_only_selected_prefill_positions():
+def test_prompt_capture_retains_only_selected_prefill_positions(monkeypatch: pytest.MonkeyPatch):
     """Selective prompt rows survive alongside the ordinary latest slice."""
     import torch.nn as nn
 
@@ -1160,6 +1160,15 @@ def test_prompt_capture_retains_only_selected_prefill_positions():
     cap.set_retention(depth=2)
     cap.set_prompt_positions([0, 2])
 
+    original = torch.tensor
+    uploads = []
+
+    def track(values: Any, **kwargs: Any) -> torch.Tensor:
+        if kwargs.get("dtype") == torch.long:
+            uploads.append(tuple(values))
+        return original(values, **kwargs)
+
+    monkeypatch.setattr(torch, "tensor", track)
     for layer in range(2):
         values = torch.tensor([
             [layer * 10.0 + 0.0],
@@ -1168,6 +1177,7 @@ def test_prompt_capture_retains_only_selected_prefill_positions():
             [layer * 10.0 + 3.0],
         ]).reshape(1, 4, 1)
         layers[layer](values)
+        values.zero_()  # the selected rows own their storage
     for layer in range(2):
         layers[layer](torch.tensor([[[layer * 10.0 + 9.0]]]))
 
@@ -1176,6 +1186,10 @@ def test_prompt_capture_retains_only_selected_prefill_positions():
     assert prompt[1].squeeze(-1).tolist() == [10.0, 12.0]
     assert cap.latest_per_layer()[0].item() == 9.0
     assert cap.latest_per_layer()[1].item() == 19.0
+    assert uploads == [(0, 2)]
+    cap.set_prompt_positions([2, 1])
+    layers[0](torch.arange(4).reshape(1, 4, 1).float())
+    assert cap.prompt_stacked()[0].flatten().tolist() == [1.0, 2.0]
     cap.detach()
 
 def test_aggregate_tail_pools_last_content_token():

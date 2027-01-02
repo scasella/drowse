@@ -1,17 +1,25 @@
 """Serialized native verification jobs. No default steering or loom mutations."""
 
+import threading
 from typing import Any, Literal, cast
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from pydantic import Field, FiniteFloat, field_validator
 
 from drowse.base.alpha_grid import parse_alpha_list
 from drowse.base.integrity import NAME_REGEX
 from drowse.base.paths import drowse_home
-from drowse.server.response_models import CrossedS4JSON, MultiFoilJSON, NullArenaJSON, StabilityEnvelopeJSON
+from drowse.server.operations import ProgressCallback, run_operation
+from drowse.server.response_models import (
+    CrossedS4JSON, MultiFoilJSON, NullArenaJSON, RivalReportJSON, StabilityEnvelopeJSON,
+)
 from drowse.server.runtime import NativeRequest, run_in_thread, session_lock
 from drowse.store.templates import resolve_template
-from drowse.verify import EnvelopeThresholds, evaluate_stability_envelope, run_null_arena
+from drowse.verify import (
+    CalibrationReport, CalibrationSpec, CompareSpec, ComparisonReport, EnvelopeThresholds, Trial,
+    calibrate_steering, compare_replies, evaluate_stability_envelope, family_of, load_trials, run_null_arena,
+    run_rivals,
+)
 from drowse.verify.counterbalanced import evaluate_items, parse_items
 from drowse.verify.nulls import make_scorer
 from drowse.witness.audit import AuditStore
@@ -29,6 +37,14 @@ class ExperimentRequest(NativeRequest):
     capture: bool = False
 
 
+class CompareRequest(CompareSpec, NativeRequest):
+    """The same experiment document the CLI accepts."""
+
+
+class CalibrationRequest(CalibrationSpec, NativeRequest):
+    """The same case, split and threshold validation as Python."""
+
+
 class EnvelopeRequest(ExperimentRequest):
     selector: str
     prompts: list[str] = Field(min_length=1)
@@ -37,7 +53,7 @@ class EnvelopeRequest(ExperimentRequest):
     thresholds: Limits = Field(default_factory=Limits)
 
 
-class TemplateRequest(ExperimentRequest):
+class TemplateRequest(NativeRequest):
     template: str | None = None
 
     @field_validator("template")
@@ -50,20 +66,36 @@ class TemplateRequest(ExperimentRequest):
         return value
 
 
-class NullRequest(TemplateRequest):
+class MetricRequest(TemplateRequest):
+    """One target and the template, answer pair or probe that scores it."""
+
     selector: str
     value: str | None = None
     prompts: list[str] | None = None
     positive: str | None = None
     negative: str | None = None
     probe: str | None = None
+    layers: list[int] | str | None = None
+
+    def scorer(self) -> Any:
+        return make_scorer(
+            self.template, self.prompts,
+            value=self.value, positive=self.positive, negative=self.negative, probe=self.probe,
+        )
+
+
+class NullRequest(MetricRequest, ExperimentRequest):
     n_nulls: int = Field(99, ge=1)
     alpha: FiniteFloat = 0.5
     seed: int = 0
-    layers: list[int] | str | None = None
 
 
-class CounterbalancedRequest(TemplateRequest):
+class RivalsRequest(MetricRequest):
+    alpha: FiniteFloat = 0.25
+    against: list[str] | None = Field(None, min_length=1)
+
+
+class CounterbalancedRequest(TemplateRequest, ExperimentRequest):
     protocol: Literal["crossed_s4", "multi_foil"] = "crossed_s4"
     items: list[dict[str, Any]] = Field(min_length=1)
     steering: str | None = None
@@ -84,6 +116,26 @@ def register_verify_routes(app: FastAPI) -> None:
         key = await run_in_thread(app.state.witness.retain, evidence)
         return {**report.to_dict(), "result_id": key}
 
+    @app.post("/drowse/v1/verify/compare", response_model=ComparisonReport)
+    async def compare(request: Request, req: CompareRequest) -> Any:
+        cancel = threading.Event()
+
+        async def job(progress: ProgressCallback) -> dict[str, Any]:
+            report = await run_in_thread(compare_replies, session, req, on_progress=progress, cancel=cancel)
+            return report.model_dump(mode="json")
+
+        return await run_operation(request, job, failure="Reply comparison failed", cancel_on_disconnect=cancel)
+
+    @app.post("/drowse/v1/verify/calibrate", response_model=CalibrationReport)
+    async def calibrate(request: Request, req: CalibrationRequest) -> Any:
+        cancel = threading.Event()
+
+        async def job(progress: ProgressCallback) -> dict[str, Any]:
+            report = await run_in_thread(calibrate_steering, session, req, on_progress=progress, cancel=cancel)
+            return report.model_dump(mode="json")
+
+        return await run_operation(request, job, failure="Calibration failed", cancel_on_disconnect=cancel)
+
     @app.post("/drowse/v1/verify/envelope")
     async def envelope(req: EnvelopeRequest) -> StabilityEnvelopeJSON:
         grid = parse_alpha_list(req.alphas) if isinstance(req.alphas, str) else req.alphas
@@ -101,27 +153,36 @@ def register_verify_routes(app: FastAPI) -> None:
 
     @app.post("/drowse/v1/verify/null-test")
     async def null_test(req: NullRequest) -> NullArenaJSON:
+        trials: list[Trial] = []
         async with session_lock(app):
-            scorer = await run_in_thread(
-                make_scorer,
-                req.template,
-                req.prompts,
-                value=req.value,
-                positive=req.positive,
-                negative=req.negative,
-                probe=req.probe,
-            )
             result = await run_in_thread(
                 capture_null_arena if req.capture else run_null_arena,
                 session,
                 req.selector,
-                scorer=scorer,
+                scorer=await run_in_thread(req.scorer),
                 n_nulls=req.n_nulls,
                 alpha=req.alpha,
                 seed=req.seed,
                 layers=req.layers,
+                on_trial=trials.append,
             )
-        return cast(NullArenaJSON, await response(result, req.capture))
+            # Beside the report: a witness bundle must reproduce the report from its own receipts.
+            family = family_of(trials[0], await run_in_thread(load_trials, session.model_id))
+        return cast(NullArenaJSON, {**await response(result, req.capture), "family": family.to_dict()})
+
+    @app.post("/drowse/v1/verify/rivals")
+    async def rivals(req: RivalsRequest) -> RivalReportJSON:
+        async with session_lock(app):
+            report = await run_in_thread(
+                run_rivals,
+                session,
+                req.selector,
+                scorer=await run_in_thread(req.scorer),
+                alpha=req.alpha,
+                against=req.against,
+                layers=req.layers,
+            )
+        return cast(RivalReportJSON, report.to_dict())
 
     @app.post("/drowse/v1/verify/counterbalanced")
     async def counterbalanced(req: CounterbalancedRequest) -> CrossedS4JSON | MultiFoilJSON:

@@ -11,10 +11,11 @@ import { getRuntimeClient } from "../runtime/registry";
 import { unitReadsAvailable } from "../runtime/contracts";
 import { drawerAvailability } from "../runtime/ui-capabilities";
 
-export type Room = "workbench" | "units" | "lens" | "probes" | "artifacts" | "memory" | "model";
+export type Room = "workbench" | "compare" | "units" | "lens" | "probes" | "artifacts" | "memory" | "model";
 
 export const ROOMS: readonly { value: Room; label: string }[] = [
   { value: "workbench", label: "Workbench" },
+  { value: "compare", label: "Compare" },
   { value: "units", label: "Units" },
   { value: "lens", label: "Lens" },
   { value: "probes", label: "Probes" },
@@ -37,6 +38,7 @@ export interface RoomSection {
 export function shownRooms(): readonly { value: Room; label: string }[] {
   const client = getRuntimeClient();
   return ROOMS.filter(room => (room.value !== "units" || unitReadsAvailable(client))
+    && (room.value !== "compare" || !!client.verify?.compare)
     && (room.value !== "memory" || !!client.memory));
 }
 
@@ -46,6 +48,10 @@ export function shownRooms(): readonly { value: Room; label: string }[] {
  *  and ``health`` are the two runtimes' model views (browser and HTTP); a room shows the one this
  *  runtime has (``sectionShown``). */
 export const ROOM_SECTIONS: Partial<Record<Room, readonly RoomSection[]>> = {
+  compare: [
+    { value: "replies", label: "Replies", drawer: null, does: "Compare replies token by token", keywords: "counterfactual prompt versus steering odds logprobs baseline A/B" },
+    { value: "calibrate", label: "Find strength", drawer: null, does: "Find a steering strength", keywords: "calibrate strength layer sweep recipe held out holdout preserve controls" },
+  ],
   artifacts: [
     { value: "units", label: "Units", drawer: null, does: "Fetch the unit catalog", keywords: "neuron-lens labels neurons heads catalog units" },
     { value: "lenses", label: "Lenses", drawer: null, does: "Fit or fetch a lens", keywords: "fit a lens fetch a lens jacobian j-lens r-lens s-lens sources" },
@@ -71,6 +77,8 @@ export const ROOM_SECTIONS: Partial<Record<Room, readonly RoomSection[]>> = {
  *  catalog, which needs a runtime that reads units. */
 export function sectionShown(row: RoomSection): boolean {
   const client = getRuntimeClient();
+  if (row.value === "replies") return !!client.verify?.compare;
+  if (row.value === "calibrate") return !!client.verify?.compare && !!client.verify?.calibrate;
   if (row.value === "compile") return !!client.compiler;
   if (row.value === "adapters") return !!client.adapters;
   if (row.value === "witness") return !!client.witness;
@@ -119,6 +127,7 @@ function hashFor(room: Room, section: string | null): string {
 /** Goes to a room (and section), carrying in-memory params a hosted drawer reads. */
 export function goto(room: Room, section: string | null = null, params: unknown = null): void {
   if (room === "memory" && !getRuntimeClient().memory) room = "workbench";
+  if (room === "compare" && !getRuntimeClient().verify?.compare) room = "workbench";
   route.room = room;
   route.section = section;
   route.params = params;

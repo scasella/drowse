@@ -24,7 +24,9 @@ _NOT_IN_WHEELS = ("AGENTS.md",)
 _WHEEL_REQUIRES = (
     "drowse/py.typed",
     "drowse/web/dist/index.html",
+    "drowse/web/dist/assets/drowse-report.html",
     "drowse/data/baseline_prompts.json",
+    "drowse/data/formal-openings.json",
 )
 _SDIST_REQUIRES = (
     "pyproject.toml",
@@ -33,7 +35,9 @@ _SDIST_REQUIRES = (
     "crates/drowse-core/Cargo.toml",
     "crates/drowse-core-py/Cargo.toml",
     "drowse/__init__.py",
+    "drowse/data/formal-openings.json",
     "drowse/web/dist/index.html",
+    "drowse/web/dist/assets/drowse-report.html",
 )
 
 

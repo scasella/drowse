@@ -18,6 +18,13 @@ class NullArenaError(VerifyError):
         return 422, str(self) or type(self).__name__
 
 
+class IsolationError(VerifyError):
+    """The other directions leave nothing of this one."""
+
+    def user_message(self) -> tuple[int, str]:
+        return 422, str(self) or type(self).__name__
+
+
 class CounterbalancedSpecError(VerifyError):
     """Invalid item or counterbalancing design."""
 

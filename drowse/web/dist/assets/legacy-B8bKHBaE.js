@@ -1,0 +1,1 @@
+import{Ct as e}from"./index-client-DBPK19Rk.js";e();

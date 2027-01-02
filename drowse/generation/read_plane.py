@@ -374,11 +374,16 @@ class ReadPlane:
 
             return _score_step_lean
         if plan.sink == "full":
+            # On MPS, let the projection share the forward's command queue
+            # before the geometry read waits on it. A lens gate already owns
+            # the forward's row cache and prepares the rows it needs.
+            prepare_lens = demand.live_lens_active and not demand.lens_gating_probe_keys
 
             def _score_step(step_id: int, latest: dict[int, torch.Tensor]) -> None:
                 # Score while the just-produced slice is the only retained
                 # payload; the gate callback and the token tap read the row.
-                del step_id
+                if prepare_lens and latest and next(iter(latest.values())).device.type == "mps":
+                    self._lens.prepare_live_rows(step_id, latest)
                 append_reading(monitor.score_single_token(latest) if latest else {})
 
             return _score_step

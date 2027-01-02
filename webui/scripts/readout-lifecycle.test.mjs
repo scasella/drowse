@@ -18,7 +18,8 @@ try {
   installRuntimeClient({ mode: "browser", instruments: {
     tokenReadout: (...args) => replay(...args),
     saeFeaturesMetadata: ids => new Promise((resolve, reject) => metadataRequests.push({ ids, resolve, reject })),
-    sources: family => { sourceRequests.push(family); return Promise.resolve({ sources: [], releases: [] }); },
+    sources: family => { sourceRequests.push(family); return Promise.resolve({ sources: [], releases: [],
+      ...(sourceRequests.length === 1 ? { release_notice: "Optional provider unavailable" } : {}) }); },
   } });
   const { cachedTokenReadout, invalidateTokenReadoutCache } =
     await server.ssrLoadModule("/src/lib/runtime/tokenReadoutCache.ts");
@@ -90,6 +91,10 @@ try {
   for (let tick = 0; tick < 20; tick += 1) await flush();
   assert.deepEqual(sourceRequests, ["sae"], "an empty release list is one request, and a concurrent refresh adds none");
   assert.deepEqual([saeSourceState.sources, saeSourceState.releases], [[], []]);
+  assert.equal(saeSourceState.releaseNotice, "Optional provider unavailable");
+  assert.equal(saeSourceState.error, null);
+  await refreshSaeSources();
+  assert.equal(saeSourceState.releaseNotice, null);
   const { readFile } = await import("node:fs/promises");
   const picker = await readFile(new URL("../src/panels/SaeSourceSection.svelte", import.meta.url), "utf8");
   assert.doesNotMatch(picker, /apiInstruments|\.sources\(/, "the picker reads saeSourceState and never fetches on its own");

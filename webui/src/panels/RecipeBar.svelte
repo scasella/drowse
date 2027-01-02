@@ -11,11 +11,12 @@
   // becomes chips when they can hold it, and otherwise shows as one read-only chip that says why and
   // can be cleared.
   import { untrack } from "svelte";
-  import { MorphText, expand, reducedMotion } from "@stdlogits/logprob";
+  import { MorphText, expand } from "@stdlogits/logprob";
   import TermEditor from "./rack/TermEditor.svelte";
   import SteerPicker from "./rack/SteerPicker.svelte";
   import {
     steerRack,
+    currentSteeringExpression,
     applyRecipe,
     retryRecipe,
     removeSteerEntry,
@@ -24,6 +25,9 @@
   } from "../lib/stores/steering.svelte";
   import { closeTermEditor, openTermEditor, termOpen } from "../lib/stores/selection.svelte";
   import { sessionState } from "../lib/stores/session.svelte";
+  import { runtimeClient } from "../lib/runtime/client";
+  import { openComparison, studyJob } from "../lib/stores/compare.svelte";
+  import { getComposerController } from "../lib/workspaceController";
   import { unitTermLabel } from "../lib/stores/units.svelte";
   import { rackEditQueued } from "../lib/stores/pending.svelte";
   import { steerPicker } from "../lib/stores/workbench.svelte";
@@ -149,38 +153,53 @@
   $effect(() => {
     if (open !== null) adding = false;
   });
+
+  // In landscape the entire tools pane can be shorter than the term header
+  // and dial together. Reveal the slider once the opening transition settles.
+  function showDial(editor: HTMLElement): void {
+    if (open !== null && window.matchMedia("(max-height: 520px)").matches) {
+      editor.querySelector("input[type=range]")?.scrollIntoView({ block: "nearest" });
+    }
+  }
 </script>
 
 <div class="recipe">
   <div class="dw-recipe" role="group" aria-label="Steering">
-    {#if recipe !== null}
-      <!-- The tip says what the open panel says at length: it goes while the panel shows, so a tap
-           (which shows a tip on touch) never leaves it over the read-only reason. -->
-      <button type="button" class="dw-term held" aria-expanded={recipeOpen} data-tip={recipeOpen ? undefined : "A recipe from elsewhere, as it was written"}
-        onclick={() => { recipeOpen = !recipeOpen; adding = false; }}>
-        <span class="dw-alpha">recipe</span><span class="dw-term-name">{recipe}</span>
-      </button>
-    {:else}
-      {#each chips as chip (chip.name)}
-        <button type="button" class="dw-term" class:is-off={!chip.enabled} class:is-unit={chip.unit} aria-pressed={open === chip.name}
-          aria-expanded={open === chip.name} data-tip={chip.name} onclick={() => toggle(chip.name)}>
-          <span class="dw-alpha"><MorphText text={chip.strength} /></span>
-          <span class="dw-term-name">{chip.title}</span>
-          {#if chip.source}<span class="meta">{chip.source}</span>{/if}
-          <span class="dw-span" aria-hidden="true">{#if chip.span}<i style:left="{chip.span.left}%" style:width="{chip.span.width}%" style:background={chip.span.background}></i>{/if}</span>
-          {#if chip.meta}<span class="meta">{chip.meta}</span>{/if}
+    <div class="chips">
+      {#if recipe !== null}
+        <!-- The tip says what the open panel says at length: it goes while the panel shows, so a tap
+             (which shows a tip on touch) never leaves it over the read-only reason. -->
+        <button type="button" class="dw-term held" aria-expanded={recipeOpen} data-tip={recipeOpen ? undefined : "A recipe from elsewhere, as it was written"}
+          onclick={() => { recipeOpen = !recipeOpen; adding = false; }}>
+          <span class="dw-alpha">recipe</span><span class="dw-term-name">{recipe}</span>
         </button>
-      {/each}
-      {#if removed}
-        <span class="meta gone">{removed.title} removed</span>
-        <button type="button" class="dw-text undo" onclick={undo}>Undo</button>
+      {:else}
+        {#each chips as chip (chip.name)}
+          <button type="button" class="dw-term" class:is-off={!chip.enabled} class:is-unit={chip.unit} aria-pressed={open === chip.name}
+            aria-expanded={open === chip.name} data-tip={chip.name} onclick={() => toggle(chip.name)}>
+            <span class="dw-alpha"><MorphText text={chip.strength} /></span>
+            <span class="dw-term-name">{chip.title}</span>
+            {#if chip.source}<span class="meta source">{chip.source}</span>{/if}
+            <span class="dw-span" aria-hidden="true">{#if chip.span}<i style:left="{chip.span.left}%" style:width="{chip.span.width}%" style:background={chip.span.background}></i>{/if}</span>
+            {#if chip.meta}<span class="meta">{chip.meta}</span>{/if}
+          </button>
+        {/each}
+        {#if removed}
+          <span class="meta gone">{removed.title} removed</span>
+          <button type="button" class="dw-text undo" onclick={undo}>Undo</button>
+        {/if}
       {/if}
+    </div>
+    {#if runtimeClient.verify?.compare && currentSteeringExpression()}
+      <button type="button" class="dw-quiet" disabled={!!studyJob.mode}
+        data-tip="Try this recipe on a standalone prompt without changing the thread"
+        onclick={() => openComparison({ kind: "rack", prompt: getComposerController()?.read().text })}>Compare</button>
     {/if}
     <button type="button" class="dw-add" aria-expanded={adding} onclick={toggleAdding}>+ Steer</button>
   </div>
 
   {#if open !== null && openEntry}
-    <div class="editor" transition:expand onintroend={(event) => (event.currentTarget as HTMLElement).scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" })}>
+    <div class="editor" transition:expand onintroend={e => showDial(e.currentTarget)}>
       {#key open}
         <TermEditor name={open} entry={openEntry} onclose={closeTermEditor} onremove={() => { if (open !== null) remove(open); }} />
       {/key}
@@ -209,7 +228,23 @@
 </div>
 
 <style>
-  .recipe { display: grid; gap: var(--s2); min-width: 0; }
+  .recipe { display: grid; gap: var(--s2); min-width: 0; grid-template-columns: minmax(0, 1fr); container-type: inline-size; }
+  .dw-recipe { position: sticky; top: 0; z-index: 2; background: var(--paper); flex-wrap: nowrap; }
+  /* Keep Compare and + Steer beside the scroller. A long recipe must never
+     cover its actions or take the whole height of the editor. */
+  .chips { display: flex; min-width: 0; align-items: center; gap: var(--s1); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
+  .chips:empty { display: none; }
+  .chips > *, .dw-recipe > button { flex: none; }
+  .chips .dw-term:focus-visible { outline-offset: -2px; }
+  .chips .source { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; }
+  @container (max-width: 480px) {
+    .chips .source { display: none; }
+    .dw-recipe > button { padding-inline: var(--s2); }
+    .chips .dw-span { width: 32px; }
+  }
+  @container (max-width: 355px) {
+    .chips .dw-span, .chips .meta:not(.gone) { display: none; }
+  }
   .held .dw-term-name { max-width: 48ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* A unit's chip names it by its ID, as every unit row does. */
   .is-unit .dw-term-name { font: 600 14px/20px var(--display); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
@@ -225,18 +260,12 @@
   .text { flex: 1 1 0; min-width: 0; margin: 0; color: var(--ink); font: var(--type-body); font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
   .foot { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); }
   @media (max-width: 720px) {
-    .dw-recipe { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; margin: 0 calc(-1 * var(--s4)); padding: 0 var(--s4); }
-    .dw-recipe::-webkit-scrollbar { display: none; }
-    .dw-recipe > * { flex: none; }
     .dw-recipe .dw-term, .dw-recipe .dw-add, .undo { height: 44px; }
-    /* "+ Steer" stays at the strip's end in view while the chips scroll under it. */
-    .dw-recipe > .dw-add { position: sticky; right: 0; z-index: 1; background: var(--paper); }
-    .dw-recipe > .dw-add:hover, .dw-recipe > .dw-add[aria-expanded="true"] { background: var(--wash); }
-    /* The open editor is taller than a phone's dock can hold, and the workbench does not scroll:
-     * it scrolls on its own, so Where, the expression, Remove and Done stay reachable. */
-    .editor { max-height: 52dvh; overflow-y: auto; overscroll-behavior: contain; }
     .held-recipe { padding: var(--s4); }
     .held-recipe .dw-text { position: relative; }
     .held-recipe .dw-text::after { content: ""; position: absolute; inset: -14px -8px; }
+  }
+  @media (max-height: 520px) {
+    .dw-recipe { position: static; }
   }
 </style>

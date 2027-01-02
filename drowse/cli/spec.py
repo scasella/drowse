@@ -116,6 +116,7 @@ DTYPE = arg("--dtype", choices=["float32", "bfloat16", "float16"], default=None,
             help="Weight dtype (default: bfloat16 on CUDA/MPS, float32 on CPU)")
 #: Every verb that loads a model takes these three.
 MODEL_LOAD = (DEVICE, QUANTIZE, DTYPE)
+BACKEND = arg("--backend", choices=("torch", "mlx"), default="torch", help="Decoder backend")
 
 PROBES = arg(
     "-p", "--probes", nargs="*", default=None,

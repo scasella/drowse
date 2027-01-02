@@ -124,9 +124,9 @@ class _ReplayStop(BaseException):
     """The last block ran: the replay needs nothing after it."""
 
 
-def _forward(model: nn.Module, ids: torch.Tensor) -> Any:
+def _forward(model: nn.Module, ids: torch.Tensor, keep_rows: int = 1) -> Any:
     keep = logits_keep_kwarg(model)
-    kwargs = {keep: 1} if keep is not None else {}
+    kwargs = {keep: keep_rows} if keep is not None else {}
     try:
         with torch.inference_mode():
             return model(input_ids=ids, use_cache=False, **kwargs)
@@ -257,12 +257,31 @@ class ReplayWindow:
         self.final = True
 
 
+@dataclass
+class _LogitRows:
+    """Collect only completion predictors, even when a forward returns the full prompt."""
+
+    first: int
+    parts: list[torch.Tensor] = field(default_factory=list)
+
+    def keep(self, segment: ReplaySegment) -> int:
+        return segment.stop - max(segment.start, self.first)
+
+    def collect(self, segment: ReplaySegment, output: Any) -> None:
+        count = self.keep(segment)
+        if count <= 0 or output.logits.shape[1] < count:
+            raise SteeringCompositionError("The model did not return every response prediction for replay.")
+        self.parts.append(output.logits[0, -count:].to(device="cpu", dtype=torch.float32))
+
+
 def drive_segments(
     model: nn.Module,
     ids: torch.Tensor,
     segments: Sequence[ReplaySegment],
     steering: "SteeringManager | None",
     window: ReplayWindow,
+    *,
+    logits: _LogitRows | None = None,
 ) -> Any:
     """Run ``ids`` through ``segments``, keeping ``window`` on the running one.
     Return the last model output unless a capture tap stopped the forward.
@@ -278,7 +297,10 @@ def drive_segments(
     if len(segments) == 1 and not segments[0].prefill:
         segment = segments[0]
         window.start, window.stop, window.final = segment.start, segment.stop, True
-        return _forward(model, ids[:, segment.start:segment.stop])
+        out = _forward(model, ids[:, segment.start:segment.stop], logits.keep(segment) if logits else 1)
+        if logits is not None:
+            logits.collect(segment, out)
+        return out
     if steering is None:
         raise ValueError("a segmented replay needs the steering manager")
     keep = logits_keep_kwarg(model)
@@ -302,13 +324,15 @@ def drive_segments(
                 if past is not None:
                     kwargs["past_key_values"] = past
                 if keep is not None:
-                    kwargs[keep] = 1
+                    kwargs[keep] = logits.keep(segment) if logits else 1
                 try:
                     out = model(**kwargs)
                 except _ReplayStop:
                     if not window.final:
                         raise RuntimeError("a replay tap stopped before the last forward") from None
                     return
+                if logits is not None:
+                    logits.collect(segment, out)
                 past = getattr(out, "past_key_values", None)
                 if past is None:
                     raise RuntimeError(
@@ -448,6 +472,42 @@ class TokenReplayer:
             getattr(model, "_orig_mod", model), forward.ids, self.segments(forward), self._steering, ReplayWindow()
         )
         return out.logits[0, -1]
+
+    def _gates(self, decoded: int) -> AbstractContextManager[GateScores | None]:
+        if (decoded > 0 and self._gate_reads is not None
+                and any(t.generated and t.gate is not None for t in self._open_triggers())):
+            return self._gate_reads()
+        return nullcontext(None)
+
+    @property
+    def write_layers(self) -> tuple[int, ...]:
+        """Actual writes of the currently installed program, for exclusive replay."""
+        plan = self._steering.plan if self._steering is not None else None
+        return plan.layers if plan else ()
+
+    @torch.inference_mode()
+    def response_logits(
+        self, model: nn.Module, prompt: torch.Tensor, tokens: Sequence[int],
+        *, omit_layers: Sequence[int] = (),
+    ) -> torch.Tensor:
+        """Raw [token, vocabulary] predictions on fixed answer IDs under the open scope.
+
+        A stateless experiment has no loom node. It still needs the same prefill,
+        first-token boundary, timing windows and freshly scored gates as a node replay.
+        No token is sampled or retokenized here.
+        """
+        if prompt.ndim != 2 or prompt.shape[0] != 1 or not prompt.shape[1] or not tokens:
+            raise RequestError("Replay needs one nonempty prompt and at least one answer token.")
+        with self._exclusive("Response replay needs an idle model.", phase_msg="A reply is in progress."):
+            length = int(prompt.shape[1])
+            ids = torch.cat((prompt, prompt.new_tensor([tokens[:-1]])), dim=1)
+            logits = _LogitRows(first=length - 1)
+            skip = self._steering.omit_writes(omit_layers) if self._steering and omit_layers else nullcontext()
+            with skip, self._gates(len(tokens) - 1) as gate:
+                forward = ReplayForward(ids, length, tuple(tokens), len(tokens) - 1, gate=gate, ends_prompt=True)
+                drive_segments(getattr(model, "_orig_mod", model), ids, self.segments(forward),
+                               self._steering, ReplayWindow(), logits=logits)
+            return logits.parts[0] if len(logits.parts) == 1 else torch.cat(logits.parts)
 
     def capture_rows(
         self, forward: ReplayForward, model: nn.Module, layers: nn.ModuleList,
@@ -609,12 +669,7 @@ class TokenReplayer:
                 decoded = raw_index if gated else 0
                 # A probe-gated steering replays one decode position at a
                 # time, its gates scored by a gate-only capture bound here.
-                stepped = (
-                    decoded > 0 and steering is not None
-                    and self._gate_reads is not None
-                    and any(t.generated and t.gate is not None for t in self._open_triggers())
-                )
-                gates = self._gate_reads() if stepped and self._gate_reads else nullcontext(None)
+                gates = self._gates(decoded) if steering is not None else nullcontext(None)
                 prompt_length = int(producing.shape[1]) - decoded
                 with gates as gate:
                     result = run(ReplayForward(

@@ -117,10 +117,11 @@ drowse manifold generate NAME --concepts C... -m MODEL [--kind K] [--system T] [
                          [--seed S] [--role-per-node] [--description TEXT] [-f]
 drowse manifold from-template TEMPLATE [--name N] [--fit-mode pca|spectral|auto] [--max-dim N]
                               [--var-threshold T] [--description TEXT] [-f]
-drowse manifold fit TARGET -m MODEL [--layers L1,L2-L3|workspace|all] [--sae REL] [--method pca|spectral|auto]
+drowse manifold fit TARGET -m MODEL [--backend torch|mlx] [--layers L1,L2-L3|workspace|all] [--sae REL] [--method pca|spectral|auto]
                     [--max-dim N] [--min-dim N] [--var-threshold T] [--k-nn K] [--bandwidth S]
                     [--max-subspace-dim R] [--smoothing auto|0|LAMBDA] [--persistence-frac F] [--no-dls] [-f]
 drowse manifold bake NAME "0.3 ns/a + 0.5 ns/b" [-m MODEL] [-s] [-f]   # offline, writes local/NAME
+drowse manifold isolate NAME CONCEPT -m MODEL [--against C...] [-f] [-j]   # writes local/NAME
 drowse manifold merge NAME SRC... [--method M] [--description TEXT] [-f]
 drowse manifold transfer NAME --from SRC_MODEL --to TGT_MODEL [-f] [-j]
 drowse manifold platonic-transfer ARCHIVE_OR_NAME -m MODEL [--n-nulls N] [--seed S] [--save] [-j]
@@ -135,11 +136,20 @@ drowse pack rm SEL -y | clear SEL [-m MODEL] [--variant V] | refresh SEL [-m MOD
 drowse pack export gguf NAME [-m MODEL] [-o PATH] [--model-hint HINT]
 drowse pack export archive NAME [-o FILE] [--with-anchors -m MODEL]
 drowse experiment fan MODEL PROMPT -g CONCEPT=A,B,C [-S EXPR] [--max-tokens N]
+drowse experiment compare MODEL (PROMPT | --spec FILE) [-S EXPR] [--instruction TEXT] [--raw]
+                         [--trace off|bands|layers] [--temperature T] [--seed S] [--max-tokens N]
+                         [-p CATS...] [--backend torch|mlx] [-o FILE] [--html FILE] [--blind-html FILE] [-j]
+drowse experiment calibrate MODEL [SPEC_JSON] [--min-advantage D] [--check] [-p CATS...]
+                           [--backend torch|mlx] [-o FILE] [--html FILE] [-j]
+drowse experiment report REPORT_JSON [--html FILE] [--blind-html FILE]   # offline, one or both
 drowse experiment transcript run PATH.yaml [MODEL] [--max-tokens N]
 drowse experiment naturalness MODEL PROMPT --manifold NAME -S EXPR [--compare-linear]
 drowse experiment envelope MODEL SELECTOR [--prompts TEXT...] [--alphas GRID] [--max-tokens N] [-j]
 drowse experiment null-test MODEL SELECTOR (--template NAME [--value TEXT] | --prompts FILE)
                             [--n-nulls N] [--alpha A] [--seed S] [-j]
+drowse experiment rivals MODEL SELECTOR (--template NAME [--value TEXT] | --prompts FILE)
+                         [--against CONCEPT...] [--alpha A] [-j]
+drowse experiment trials MODEL [-j]   # offline
 drowse experiment counterbalanced MODEL SPEC_JSON [--protocol crossed_s4|multi_foil] [-S EXPR] [-j]
 drowse experiment xray MODEL [--checks CHECK...] [--seed S] [--no-envelope] [--max-tokens N]
                        [-p CATS...] [-o FILE] [--html FILE] [--seal PATH]
@@ -240,7 +250,7 @@ primitives separately from operations that import higher layers lazily.
 | 9 | `generation/` | decode loop and sampler, rendering, prefix cache, compile routing, `ReadPlane`, results, scoring |
 | 10 | `memory.transplant`, `memory.lineage` | state transplants and cold replay parity over generation |
 | 10 | `fit/` | the extraction pipeline, corpora, capture, publish, preflight, neutral compute, bake, transfer (portable workflows in `fit/platonic.py`), naturalness |
-| 11 | [`verify/`](drowse/verify/AGENTS.md) | stability envelopes, matched nulls and counterbalanced trials |
+| 11 | [`verify/`](drowse/verify/AGENTS.md) | paired replies, layer omission, held-out calibration, stability envelopes, matched nulls and counterbalanced trials |
 | 11 | `loom/` | the conversation tree, recipes and `compose_call`, cast, ops, token replay, diff, filter, transcripts |
 | 12 | [`compile_out/`](drowse/compile_out/AGENTS.md) | teacher capture over loom replay, sparse distillation and scanner emission |
 | 12 | `reflex.backfill`, `reflex.rules.generate_with_reflex` | path replay, publication and scored forks through the session API |

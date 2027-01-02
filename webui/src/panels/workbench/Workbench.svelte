@@ -9,10 +9,11 @@
   // the thread row and the composer, or the inspector, takes a column beside it, and the loom's
   // map is most of a screen tall on a page that scrolls. The conversation's format sits by the
   // thread's header: under it in the thread column, else in the folded row.
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { Icon, IconButton } from "@stdlogits/logprob";
   import AdapterCompare from "./AdapterCompare.svelte";
+  import { adapterState, refreshAdapters } from "../../lib/stores/adapters.svelte";
   import { runtimeClient } from "../../lib/runtime/client";
   import Chat from "../Chat.svelte";
   import LoomSidebar from "../loom/LoomSidebar.svelte";
@@ -26,6 +27,9 @@
   let { phone = false, active = true }: { phone?: boolean; active?: boolean } = $props();
 
   let threadOpen = $state(false);
+  // First-time users have no LoRA to compare. Artifacts manages mounts and
+  // reports connection errors. Keep the shortcut here for mounted adapters.
+  onMount(() => { if (runtimeClient.adapters) void refreshAdapters().catch(() => undefined); });
   /** The three regions side by side, the thread a column of its own. */
   const wideQuery = new MediaQuery("min-width: 1240px");
   const threadColumn = $derived(!phone && wideQuery.current);
@@ -93,7 +97,7 @@
         <LoomSidebar active={active && loomPage} />
       </div>
       <div class="conversation" hidden={loomPage}>
-        {#if runtimeClient.adapters}
+        {#if runtimeClient.adapters && adapterState.mounted.length}
           <details class="adapter-tools">
             <summary>Compare base vs. LoRA</summary>
             <AdapterCompare />
@@ -201,7 +205,8 @@
     .phone :global(.chat .log) { grid-column: 1; grid-row: 3; }
     .phone :global(.chat .raw-host) { grid-column: 1 / -1; grid-row: 3; }
     .phone.sheet-shown :global(.chat .raw-host) { grid-column: 1; }
-    .phone :global(.chat .dock) { grid-column: 2; grid-row: 1 / -1; align-self: end; padding-inline: 0 var(--s4); }
+    .phone :global(.chat .dock) { grid-column: 2; grid-row: 1 / -1; align-self: end; padding-inline: 0 var(--s4); max-height: 100%; }
+    .phone :global(.dock-tools:has(.editor, .adding) .status-footer:has(.done-label:only-child)) { display: none; }
     .phone .sheet, .phone .sheet.open { grid-column: 2; grid-row: 1 / -1; height: auto; margin: 0 var(--s4) var(--s4) 0; border-radius: var(--r-row); }
     .phone .grab { display: none; }
     .phone.sheet-shown :global(.chat .dock) { display: none; }

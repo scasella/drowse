@@ -115,6 +115,33 @@ def _identity_readout(
     return out.reshape(*hidden.shape[:-1], -1)
 
 
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable")
+def test_large_mps_readout_matches_dense_head_and_honors_hooks() -> None:
+    """The dashboard's many-layer head projection must keep token order and any hooks."""
+    config = transformers.LlamaConfig(
+        vocab_size=49152, hidden_size=128, intermediate_size=256,
+        num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2,
+    )
+    model = transformers.AutoModelForCausalLM.from_config(config).eval().to("mps", dtype=torch.bfloat16)
+    readout = LogitReadout(model)
+
+    def shift(_module: Any, _args: Any, y: torch.Tensor) -> torch.Tensor:
+        return y + 1
+
+    with torch.inference_mode():
+        for n in (1, 31):
+            rows = torch.randn(n, 128, device="mps", dtype=torch.bfloat16)
+            expected = readout.head(readout.norm(rows))
+            assert torch.equal(readout(rows), expected)
+        with readout.head.register_forward_hook(shift):
+            assert torch.equal(readout(rows), expected + 1)
+        with torch.nn.modules.module.register_module_forward_hook(
+            lambda m, _args, y: y - 1 if m is readout.head else None,
+        ):
+            assert torch.equal(readout(rows), expected - 1)
+
+
 def test_final_residual_identity_lens_matches_model_logits(model: Any):
     layers = get_layers(model)
     last = len(layers) - 1

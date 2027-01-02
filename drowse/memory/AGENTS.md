@@ -50,6 +50,9 @@ specific to the split, precision, cache policy and intervention tested.
 forward reads the previous banks, then writes the original final norm pooled
 over batch and time. Defaults are 16 × 256 slots and 10 scalar registers.
 Safetensors v1 binds `slots` and `registers` to the model fingerprint.
+The Memory picker and server path accept saved 16- and 32-slot prototypes.
+Read the bank size from the header, then validate the entire state before
+attachment. A trained state needs the matching checkpoint first.
 
 Pass `checkpoint_path` or `checkpoint_bytes` for RegisterLoRA v4/v4.1.
 The float32 adapter runs locally with no SDK dependency. Validate the exact

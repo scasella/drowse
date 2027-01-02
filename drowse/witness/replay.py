@@ -249,6 +249,7 @@ def _replay(session: Any, path: Source) -> ReplayReport:
                 seed=first["seed"],
                 alpha=first["alpha"],
                 layers=first["layers"],
+                record=False,
             )
         elif evidence.protocol in ("xray", "envelope"):
             _replay_envelope_or_xray(session, report, evidence)

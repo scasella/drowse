@@ -376,6 +376,13 @@ sums the always-on pure pushes for the compiled path. `SteeringPlan.lower`
 turns writes into ops for a device/dtype (memoized); `Program.residual(L)` /
 `units(L)` show what a plan lowered to.
 
+Inside an exclusive replay `SteeringManager.omit_writes(layers)` suspends
+the already lowered residual and unit writes at those layers, including
+compiled offsets. The MLX manager applies the same omission in its executor.
+Other gains and the original control program stay fixed. Gate readings can
+still change in response to the new activations. The scope restores the
+writes and resets per-forward state even when replay raises.
+
 ## The melatonin executor (drowse-core's wire)
 
 `Program.to_melatonin_wire(d_model, layers, residual_probes, sparse_down)`

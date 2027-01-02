@@ -44,6 +44,9 @@ bookkeeping, `on_token(..., step_id)`; `steering.reset()` in the `finally`.
 - One device-to-host transfer per token. Entropy, chosen logprob and top-K ride
   the same packed transfer (int64 ids plus fp32 bits viewed as int32); with none
   requested it is one `.item()`.
+  For a greedy token inside the pool the ID alone determines the metadata
+  (probability one, perplexity one). A forced prefix outside the pool still
+  reports the actual alternative and a null chosen logprob.
 
 ### Sampler
 

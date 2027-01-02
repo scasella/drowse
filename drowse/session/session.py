@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from drowse.generation.scoring import ChoiceScores
     from drowse.store.manifold_folder import DiscoverGenerationPlan
     from drowse.store.templates import TemplateFolder
+    from drowse.verify.isolate import Isolation
 
 _log = logging.getLogger(__name__)
 
@@ -1195,12 +1196,14 @@ class DrowseSession:
             engine = self._engine
             previous = engine.prefix_cache, engine.last_result, engine.last_per_token_scores
             sidecar, engine.sidecar = engine.sidecar, None
-            engine.prefix_cache = PrefixCache(self.cache_lineage)
+            use_cast, engine.use_cast = engine.use_cast, False
             try:
-                with self.adapters.use([]), self._registry.temporary_loads():
+                engine.prefix_cache = PrefixCache(self.cache_lineage)
+                with self.adapters.use([]), self._registry.temporary_loads(), engine.state.preserve_result():
                     yield
             finally:
                 engine.sidecar = sidecar
+                engine.use_cast = use_cast
                 engine.prefix_cache, engine.last_result, engine.last_per_token_scores = previous
 
     def portable_manifold(self, key: str) -> Manifold:
@@ -1332,6 +1335,31 @@ class DrowseSession:
         """Bake additive terms into a steerable manifold; see :meth:`Extraction.bake`."""
         return self._extraction.bake(name, expression, force=force, strict=strict)
 
+    def isolate(
+        self,
+        name: str,
+        selector: str,
+        against: Sequence[str] | None = None,
+        *,
+        force: bool = False,
+    ) -> "Isolation":
+        """Save the part of ``selector`` that other concepts cannot explain.
+
+        Writes a steerable ``local/<name>`` at the original per-layer dose.
+        ``against`` defaults to every other concept fitted for this model.
+        """
+        from drowse.verify.rivals import isolate_target
+
+        self._assert_base_model()
+        with self.verification_scope():
+            result, others = isolate_target(self, selector, self.model_id, against)
+        self._extraction.publish_direction(
+            name, result.writes, method="isolate", force=force,
+            description=f"{selector} without what {len(others)} other concepts explain",
+            components={"target": selector, "against": others, "unique": {str(i): u for i, u in result.unique.items()}},
+        )
+        return result
+
     def steering(self, value: "str | Steering") -> SteeringScope:
         """Context manager applying steering for the duration of a with-block.
 
@@ -1354,6 +1382,17 @@ class DrowseSession:
         with self.verification_scope():
             scope = self.steering(value)
             return self._steering_composer.plan_for(scope.entries).program.to_json()
+
+    def unresolved_steering_gates(self) -> list[str]:
+        """Scalar keys the active steering asks for but the read plane cannot produce.
+
+        Ordinary generation leaves missing gates inactive. Controlled experiments
+        can detect that case before comparing against a silent no-op.
+        """
+        with self._gen_lock:
+            reads = self._read_plane.resolve_gates()
+            available = reads.monitor_keys | reads.lens_keys | reads.sae_keys | reads.units_keys
+            return sorted({key for key, _ in self._steering_composer.gate_refs()} - available)
 
     # -- Score entry points --
 

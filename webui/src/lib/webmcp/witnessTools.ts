@@ -84,7 +84,7 @@ export function createWitnessTools(revision?: () => string): AppTool[] {
           kl_ceiling: number, repetition_ceiling: number, entropy_floor: number,
           entropy_floor_ratio: { type: ["number", "null"], description: "Fraction of baseline entropy, strictly between 0 and 0.5. Defaults to 0.4. Use null for the absolute floor only." },
         }) }, ["selector", "prompts"]), experiment("envelope")),
-    action("drowse_run_null_test", "Run matched null test", "Compare target lift with matched random directions and retain raw panels for sealing.", "verify.nullTest",
+    action("drowse_run_null_test", "Run matched null test", "Compare target lift with matched random directions and retain raw panels for sealing. The verdict covers this test alone. family holds the p-value corrected for related recorded tests.", "verify.nullTest",
       { anyOf: [
         objectSchema({ ...nullOptions, template: text, value: text }, ["selector", "template"]),
         objectSchema({ ...nullOptions, prompts, positive: text, negative: text }, ["selector", "prompts", "positive", "negative"]),

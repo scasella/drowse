@@ -280,6 +280,28 @@ class GenerationState:
         finally:
             self._cancellation.event = previous
 
+    @contextmanager
+    def preserve_result(self) -> Iterator[None]:
+        """Keep the previous reply's metadata around a stateless experiment.
+
+        Streaming consumers hold this object's identity. reset() gives each
+        decode new lists. Keep the stop counter monotonic across nested uses.
+        """
+        previous = (
+            self.thinking_end_idx, self.finish_reason, self.emit_map, self.reflex_events,
+            self.response_text, self.response_aggregate_index,
+        )
+        stopped = self.stop_requested.is_set()
+        try:
+            yield
+        finally:
+            (
+                self.thinking_end_idx, self.finish_reason, self.emit_map, self.reflex_events,
+                self.response_text, self.response_aggregate_index,
+            ) = previous
+            if stopped:
+                self.stop_requested.set()
+
     def reset(self):
         self.stop_requested.clear()
         self.thinking_end_idx = 0
@@ -1105,9 +1127,14 @@ def generate_steered(
                         )
 
                 want_ppl = want_perplexity and capture_sampler_stats
+                # A greedy draw has one outcome of probability one. Its ID
+                # already crosses to the host, so entropy, logprob and top-1
+                # need no reductions or extra packing. An out-of-pool forced
+                # token still needs the actual winner for alternatives.
+                certain = config.temperature <= 0 and forced_in_pool
                 float_parts = []
                 id_parts = [next_token.reshape(-1)]
-                if logprobs is not None or want_ppl:
+                if not certain and (logprobs is not None or want_ppl):
                     finite_logp = cand_probs.clamp_min(
                         torch.finfo(torch.float32).tiny,
                     ).log()
@@ -1150,7 +1177,11 @@ def generate_steered(
                             ]
                 else:
                     token_id = int(next_token.item())
-                    current_perplexity = None
+                    current_perplexity = 1.0 if want_ppl else None
+                    if logprobs is not None:
+                        chosen_logprob = 0.0
+                        if logprobs > 0:
+                            top_alts = [TokenAlt(id=token_id, text=traits.token_text(token_id), logprob=0.0)]
 
                 if token_id in eos_ids:
                     # Channel-based models (gpt-oss) use EOS tokens as

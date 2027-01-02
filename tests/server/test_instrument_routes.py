@@ -465,6 +465,24 @@ class TestSources:
         body = client.get(f"{_BASE}/sae/sources").json()
         assert not {"band", "providers", "fit_documents", "token_mask"} & set(body)
 
+    def test_optional_provider_missing_still_lists_sources(
+        self, session_and_client: Any, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import sys
+
+        _session, client = session_and_client
+        monkeypatch.setitem(sys.modules, "sae_lens", None)
+        monkeypatch.setattr("drowse.sae.store.list_local_saes", lambda _m: [])
+        monkeypatch.setattr("drowse.sae.sources.list_sae_sources", lambda _m: [{
+            "source": "local:mine", "kind": "local", "name": "mine", "active": True,
+            "layer": 2, "features": 8, "path": "/private/model",
+        }])
+        response = client.get(f"{_BASE}/sae/sources")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["sources"][0]["source"] == "local:mine" and "path" not in body["sources"][0]
+        assert body["releases"] == [] and "drowse.ai[sae]" in body["release_notice"]
+
     def test_sae_merges_prepared_and_releases(
         self, session_and_client: Any, monkeypatch: Any,
     ) -> None:

@@ -116,7 +116,7 @@ class StabilityEnvelope:
         return asdict(self)
 
 
-def _repeated(ids: list[int]) -> int:
+def repeated_tokens(ids: list[int]) -> int:
     """Count every token belonging to a repeated trigram, once even on overlap."""
     grams = list(zip(ids, ids[1:], ids[2:]))
     counts = Counter(grams)
@@ -208,7 +208,7 @@ def _point(
     for prompt in prompts:
         ids, logits, base, change = _trace(host, prompt, steering, sampling, reads)
         n += len(ids)
-        repeated += _repeated(ids)
+        repeated += repeated_tokens(ids)
         logp = logits.log_softmax(-1)
         p = logp.exp()
         scores = {

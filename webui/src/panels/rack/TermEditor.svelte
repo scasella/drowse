@@ -579,7 +579,7 @@
   .clause { padding: 0 2px; border-radius: 4px; background: color-mix(in oklch, var(--tint) 18%, transparent); transition: background-color var(--fast) var(--ease); }
   .foot { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); }
 
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 520px) {
     .term { padding: var(--s4); gap: var(--s4); }
     .readout { width: 96px; font-size: 32px; line-height: 40px; }
     .controls { gap: var(--s4); }
@@ -592,5 +592,10 @@
     .range input { height: 44px; }
     .foot .dw-text, .expr .dw-text { position: relative; }
     .foot .dw-text::after, .expr .dw-text::after { content: ""; position: absolute; inset: -14px -8px; }
+  }
+  @media (max-height: 520px) {
+    .name .dw-title { font-size: 20px; line-height: 1.2; }
+    .term, .top { gap: var(--s2); }
+    .term { padding-top: var(--s3); }
   }
 </style>

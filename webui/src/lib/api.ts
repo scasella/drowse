@@ -367,8 +367,11 @@ export const apiWitness: import("./runtime/contracts").RuntimeWitnessService = {
 };
 
 export const apiVerify: import("./runtime/contracts").RuntimeVerifyService = {
+  compare: (body, progress, signal) => study("compare", body, progress, signal),
+  calibrate: (body, progress, signal) => study("calibrate", body, progress, signal),
   envelope: body => request("/drowse/v1/verify/envelope", jsonBody(body)),
   nullTest: body => request("/drowse/v1/verify/null-test", jsonBody(body)),
+  rivals: body => request("/drowse/v1/verify/rivals", jsonBody(body)),
   counterbalanced: body => request("/drowse/v1/verify/counterbalanced", jsonBody(body)),
 };
 
@@ -434,9 +437,11 @@ async function postSse<T>(
   operation: string,
   operationId: string | undefined,
   pickDone: (data: object) => T | null,
+  signal?: AbortSignal,
 ): Promise<T> {
   const r = await fetch(path, {
     method: "POST",
+    signal,
     headers: authHeaders({
       "Content-Type": "application/json",
       Accept: "text/event-stream",
@@ -462,6 +467,17 @@ async function postSse<T>(
   if (lastError) throw lastError;
   if (!final) throw new Error(`${operation}: stream ended without done event`);
   return final;
+}
+
+/** An unreceipted experiment stops cooperatively when its viewer aborts the stream. */
+function study<T>(kind: "compare" | "calibrate", body: unknown, progress?: (message: string) => void, signal?: AbortSignal): Promise<T> {
+  const path = `/drowse/v1/verify/${kind}`;
+  if (!progress) return request(path, { ...jsonBody(body), signal });
+  return postSse(path, body, ({ event, data }) => {
+    if (event === "progress" && data && typeof data === "object" && "message" in data && typeof data.message === "string") {
+      progress(data.message);
+    }
+  }, kind, undefined, data => data as T, signal);
 }
 
 const manifoldDone = (data: object) => data as ManifoldInfo;

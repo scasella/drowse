@@ -31,6 +31,8 @@ git diff --exit-code ../drowse/web/dist
 checks, and the Node test suites.
 `npm run build` wipes and regenerates the committed production bundle. CI repeats
 both commands and fails if the rebuilt bundle differs.
+`npm run build:report` builds just the offline HTML viewer. The dashboard
+and viewer share the result panels in `src/panels/rooms/compare/`.
 
 ### The hosted build
 
@@ -43,7 +45,7 @@ seams it swaps; keep shared code behind `lib/runtime/client.ts` (enforced by
 
 ## Application shape
 
-The header routes to Workbench, Units, Lens, Probes, Artifacts, Memory and
+The header routes to Workbench, Compare, Units, Lens, Probes, Artifacts, Memory and
 Model, subject to runtime support. Workbench has three regions. The thread
 shows the current path and earlier chats. The page shows the conversation
 or the loom's map. The Inspector shows the selected token, probe or unit,
@@ -59,7 +61,11 @@ installed, and every setup link leads to its section. A tool a room hosts
 opens in that room; any other opens as a dialog over the page. The command
 palette is the header's search (⌘K, or **Menu → Search everything**).
 
-In Workbench, **Compare base vs. LoRA** aligns adapter effects with tokens.
+**Compare** runs a standalone prompt with steering, an instruction or both
+as separate alternatives. Find strength uses tuning prompts, controls and
+a held-out check. Both tools keep drafts in memory and can export settings,
+results and an interactive HTML report. Only **Use in Workbench** changes
+the recipe. In Workbench, **Compare base vs. LoRA** aligns adapter effects with tokens.
 The Inspector's **Reflexes** controls can stop a collapsing reply, pulse
 temperature or pause on a probe reading. **Memory** (`#/memory`) checks
 cache parity, runs state transplants and manages register memory.
@@ -84,6 +90,9 @@ src/
   panels/workbench/     the workbench, its thread and AdapterCompare.svelte
   panels/inspector/     the Inspector, instruments, ReflexControls.svelte and unit view
   panels/rooms/         Units, Lens, Probes, Artifacts, MemoryRoom.svelte, ModelWitness.svelte, TokenStrip
+  panels/rooms/compare/ reply comparison, token odds, layer effects and strength calibration
+  lib/compare/          selection, display arithmetic, JSON setup import and offline export
+  report/               entry point for the standalone viewer
   panels/rooms/artifacts/  Compile.svelte, Adapters.svelte and artifact setup
   panels/               the page (Chat, RawBuffer), the recipe chips, the probe rack, loom/, rack/
   lib/steerActions.ts   the one way into the recipe

@@ -490,6 +490,35 @@ def test_sse_client_leaving_while_queued_withdraws_only_an_unreceipted_job(reque
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("request_id", [None, "retained"])
+def test_disconnect_stops_only_an_unreceipted_opt_in_experiment(request_id: str | None) -> None:
+    async def scenario() -> None:
+        app = _app()
+        stop = threading.Event()
+        release = asyncio.Event()
+
+        async def job(progress: ProgressCallback) -> dict[str, bool]:
+            progress("Scoring")
+            await release.wait()
+            return {"completed": not stop.is_set()}
+
+        response = await run_operation(
+            _request(app, sse=True, request_id=request_id), job, failure="failed", cancel_on_disconnect=stop,
+        )
+        body = response.body_iterator
+        assert "Scoring" in await anext(body)
+        await body.aclose()
+        assert stop.is_set() == (request_id is None)
+        assert app.state.session_lock.locked()
+        release.set()
+        await app.state.operation_tasks.join()
+        assert not app.state.session_lock.locked()
+        if request_id is not None:
+            assert app.state.operations.receipt(request_id)["result"] == {"completed": True}
+
+    asyncio.run(scenario())
+
+
 def test_shutdown_cancels_queued_operations_and_joins_started_ones() -> None:
     async def scenario() -> None:
         app = _app()

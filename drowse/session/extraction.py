@@ -489,6 +489,42 @@ class Extraction:
             finally:
                 self._evict(folder.parent.name, folder.name, feature=None)
 
+    def publish_direction(
+        self, name: str, writes: Mapping[int, Any], *, description: str,
+        method: str, components: Mapping[str, Any], force: bool,
+    ) -> Profile:
+        """Save computed writes as a corpus-less ``local/<name>`` and register it.
+
+        The fold keeps each layer's norm, so the saved vector steers at the
+        dose of the writes it was given.
+        """
+        from drowse.errors import MergeError
+        from drowse.geometry.fold import fold_directions_to_subspace
+        from drowse.model.fingerprint import loaded_model_fingerprint
+        from drowse.store.manifold_authoring import BakedTensor, publish_baked_manifold
+
+        busy = "a direction cannot be saved while another model use is in flight"
+        with self._exclusive(busy, phase_msg=busy):
+            handle = self._handle
+            if (manifold_dir("local", name) / "manifold.json").exists() and not force:
+                raise MergeError(f"local/{name} exists; pass force=True to overwrite")
+            manifold = fold_directions_to_subspace(
+                name, dict(writes), handle.layer_means, whitener=handle.whitener, label=method,
+            )
+            folder = publish_baked_manifold(
+                "local", name, description,
+                [BakedTensor(
+                    model_id=handle.model_id, manifold=manifold,
+                    model_fingerprint=loaded_model_fingerprint(handle.model, handle.model_id),
+                    components=dict(components),
+                )],
+                method=method, tags=[method], force=force,
+            )
+            self._evict(folder.parent.name, folder.name, feature=None)
+            profile = Profile(folded_directions(manifold))
+            self._register_profile(name, profile)
+            return profile
+
     def bake(
         self, name: str, expression: str, *, force: bool, strict: bool,
     ) -> tuple[str, Profile]:

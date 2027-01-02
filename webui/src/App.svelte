@@ -17,6 +17,7 @@
   import { clearSelection, closeTermEditor, selection, termOpen } from "./lib/stores/selection.svelte";
   import { escapeAction } from "./lib/escapeKey";
   import { workbenchUi } from "./lib/stores/workbench.svelte";
+  import { stopStudy, studyJob } from "./lib/stores/compare.svelte";
   import { paletteState, closePalette, openPalette } from "./lib/stores/palette.svelte";
   import { runtimeClient } from "./lib/runtime/client";
   import { userFacingError } from "./lib/runtime/userFacingError";
@@ -76,6 +77,14 @@
   const device = $derived((sessionState.info?.device ?? "").split(":")[0].toUpperCase());
   const dialogOpen = $derived(drawerState.open !== null);
   const hosted = $derived(runtimeClient.mode !== "http");
+  // Open on demand, then keep the prompts and results while inspecting the chat.
+  // Nothing is persisted unless the user downloads an experiment.
+  let comparePanel = $state.raw<Promise<typeof import("./panels/rooms/CompareRoom.svelte")>>();
+  $effect(() => {
+    if (bootStatus === "ready" && route.room === "compare" && !comparePanel && runtimeClient.verify?.compare) {
+      comparePanel = import("./panels/rooms/CompareRoom.svelte");
+    }
+  });
 
   // ---- WebMCP and persistence, once the workbench is ready ----------------------------------
 
@@ -128,7 +137,7 @@
   }
 
   function beforeLeave(event: BeforeUnloadEvent): void {
-    if (!creationActive()) return;
+    if (!creationActive() && !studyJob.mode) return;
     event.preventDefault();
     event.returnValue = "";
   }
@@ -411,6 +420,13 @@
     <div class="notices" inert={dialogOpen || paletteState.open}>
       {#if bootStatus === "ready"}<ConversationAutosave />{/if}
       {#if !dialogOpen}<ManifoldJobProgress compact />{/if}
+      {#if studyJob.mode && route.room !== "compare"}
+        <div class="dw-row comparing">
+          <span class="meta" role="status">{studyJob.message}</span>
+          <button class="dw-text" type="button" onclick={() => goto("compare", studyJob.mode)}>View experiment</button>
+          <button class="dw-quiet" type="button" onclick={stopStudy}>Stop</button>
+        </div>
+      {/if}
     </div>
     </div>
 
@@ -425,6 +441,17 @@
       <div class="room" hidden={route.room !== "workbench"}>
         <Workbench {phone} active={route.room === "workbench"} />
       </div>
+      {#if comparePanel}
+        <div class="room" hidden={route.room !== "compare"}>
+          {#await comparePanel}
+            <div class="dw-room" role="status">Opening Compare…</div>
+          {:then panel}
+            {#key sessionState.info?.model_id}<panel.default />{/key}
+          {:catch}
+            <div class="dw-room" role="alert">Compare could not load. Reload this page to try again.</div>
+          {/await}
+        </div>
+      {/if}
       {#if route.room === "units"}
         <div class="room" in:rise><UnitsRoom /></div>
       {:else if route.room === "lens"}
@@ -471,6 +498,7 @@
   .mark { padding: 0; border: 0; background: transparent; cursor: pointer; }
   .rooms { min-width: 0; }
   .notices { max-height: 25dvh; overflow-y: auto; overscroll-behavior: contain; }
+  .comparing { justify-content: center; padding: var(--s1) var(--s4); }
   .rooms-host { min-width: 0; }
   .room-crumbs { padding: var(--s2) var(--s4) 0; }
   /* Inert and hidden while booting (it still lays out, so a gliding thumb measures, and Logprob places

@@ -71,14 +71,38 @@ class LogitReadout(nn.Module):
         hidden = self.norm(hidden.to(weight.dtype))
         if self.projection is not None:
             hidden = self.projection(hidden)
-        logits = self.head(hidden)
+        logits = self._project(hidden, weight)
         if self.scale != 1.0:
-            logits = logits * self.scale
+            logits = logits * cast(float | torch.Tensor, self.scale)
         if self.divisor != 1.0:
             logits = logits / self.divisor
         if self.softcap is not None:
             logits = (logits / self.softcap).tanh() * self.softcap
         return logits
+
+    def _project(self, hidden: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+        """Project all rows, batching a very wide, plain MPS head by vocabulary.
+
+        MPS slows down markedly on a few dozen layers by >32k columns.
+        Shard only the independent output rows of W. Every dot product still
+        spans the full hidden dimension and the shards are views of W.
+        Leave decorated heads, hooks, gradients and vector reads to the model.
+        """
+        if (
+            hidden.device.type == "mps" and hidden.ndim == 2
+            and 8 <= hidden.shape[0] <= 128 and not torch.is_grad_enabled()
+            and type(self.head) is nn.Linear and self.head.bias is None
+            and weight.shape[0] > 32768 and weight.shape[0] % 16 == 0
+            and weight.is_contiguous() and weight.dtype in (torch.bfloat16, torch.float16)
+            and "forward" not in vars(self.head)
+            and not self.head._forward_hooks and not self.head._forward_pre_hooks
+            and not nn.modules.module._global_forward_hooks
+            and not nn.modules.module._global_forward_pre_hooks
+        ):
+            blocks = weight.view(16, -1, weight.shape[1])
+            logits = hidden @ blocks.transpose(1, 2)
+            return logits.transpose(0, 1).reshape(hidden.shape[0], weight.shape[0])
+        return self.head(hidden)
 
 
 def get_final_norm(model: PreTrainedModel) -> nn.Module:

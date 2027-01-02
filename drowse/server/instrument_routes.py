@@ -396,17 +396,27 @@ def register_instrument_routes(app: FastAPI) -> None:
                 "fit_documents": DEFAULT_FIT_DOCUMENTS,
                 "token_mask": cast(TokenMaskJSON, session.lens.token_mask_info()),
             }
+        from drowse.errors import SaeBackendImportError
         from drowse.sae.backend import list_sae_releases
         from drowse.sae.sources import list_sae_sources
 
         rows = await run_in_thread(list_sae_sources, session.model_id)
-        releases = await run_in_thread(list_sae_releases, session.model_id)
-        return {
+        result: SourcesResponse = {
             "sources": [
                 cast(InstrumentSourceJSON, {k: v for k, v in row.items() if k != "path"}) for row in rows
             ],
-            "releases": cast(list[SaeReleaseJSON], releases),
+            "releases": [],
         }
+        # Enumeration of prepared sources works without the optional provider.
+        # Explicit SAELens loads still report a missing dependency as a 400.
+        try:
+            result["releases"] = cast(list[SaeReleaseJSON], await run_in_thread(list_sae_releases, session.model_id))
+        except SaeBackendImportError:
+            result["release_notice"] = (
+                "For external SAELens releases, install the optional package with "
+                "pip install 'drowse.ai[sae]' and restart Drowse. Local SAEs work without it."
+            )
+        return result
 
     @router.put("/instruments/{family}/source")
     async def instrument_source(family: str, body: SourceRequest) -> SourceSwitchResponse:

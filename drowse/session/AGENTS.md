@@ -19,7 +19,7 @@ a Protocol-typed handle (`fit.pipeline.ModelHandle`: `model`, `tokenizer`,
 | `batch.py` | `BatchRunner` (fan / batch / sweep over `generate_one`), `FastBatchPath` (one batched HF `generate`) |
 | `registry.py` | `ArtifactRegistry`: in-memory profiles and loaded manifolds, swaps, probe folds, load validation, analytics snapshots |
 | `neutral.py` | `NeutralBaseline`: means, whitener, unit statistics and mid means from one neutral load |
-| `extraction.py` | `Extraction`: extract / extract_from_corpora / fit / generate_manifold / bake over `fit.pipeline` |
+| `extraction.py` | `Extraction`: extract / extract_from_corpora / fit / generate_manifold / bake over `fit.pipeline`, and `publish_direction` for `session.isolate` |
 | `authored_capture.py` | measuring authored loom text the first time a prefill re-reads it |
 
 ## Construction
@@ -82,9 +82,10 @@ Base artifact producers use `_assert_base_model` to check both steering
 and active adapters. The following scopes also guard against re-entry
 during generation.
 
-- `verification_scope()` requires unsteered entry, suspends adapters and
-  the sidecar, swaps in a fresh prefix slot and restores the slot, last
-  result and token scores on exit. Registry `temporary_loads()` confines
+- `verification_scope()` requires unsteered entry, suspends adapters, the
+  sidecar and role casting, swaps in a fresh prefix slot and restores the
+  slot, last result, token scores and generation metadata on exit.
+  Registry `temporary_loads()` confines
   lazy loads to the experiment.
 - `compiler_monitor(selector)` uses the same `temporary_loads()` guard and
   `_assert_base_model` to yield a private teacher Monitor without authoring.

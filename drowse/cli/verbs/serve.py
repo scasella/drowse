@@ -20,7 +20,7 @@ from drowse.cli.context import (
     CliError, check_steering, effective_config, note, open_session,
 )
 from drowse.cli.spec import (
-    CONFIG, INJECTION, MODEL, MODEL_LOAD, PROBES, STEER, TOP_K_ALTS, Verb, arg,
+    BACKEND, CONFIG, INJECTION, MODEL, MODEL_LOAD, PROBES, STEER, TOP_K_ALTS, Verb, arg,
     bounded_int,
 )
 
@@ -343,7 +343,7 @@ GROUP = Verb(
                        "-c YAML supplies `model:`)"),
         MODEL_LOAD,
         arg("--remote", metavar="HTTPS_ORIGIN", help="Proxy a remote dashboard using DROWSE_REMOTE_API_KEY"),
-        arg("--backend", choices=("torch", "mlx"), default="torch", help="Decoder backend"),
+        BACKEND,
         arg("--kv-policy", choices=("default", "gt-kv-4bit"), default=None,
             help="MLX full-attention KV storage (default: checkpoint precision)"),
         PROBES,

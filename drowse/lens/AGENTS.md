@@ -366,6 +366,13 @@ surviving a decode round trip; else `MultiTokenWordError` with the pieces);
 - `set_live(True, layers=…)` puts the `J_l` stack on the device and attaches
   **no hooks**: `live_readout_step` reads the capture's latest slices at the
   token tap, so the steering fast path and compile eligibility are untouched.
+- For a full monitor step on MPS without lens gates, `prepare_live_rows`
+  queues the projection before the geometry read synchronizes. The step ID
+  guards reuse at the tap. The gate path keeps its own subset and cache.
+  Authored and generated tokens share `_display_rows`, which transfers
+  cards, aggregate and S readings together. `readout_topk` selects exact
+  per-tile winners for small k on aligned MPS vocabularies, then selects
+  across those winners. The aggregate always uses all token probabilities.
 - `token_readout(node_id, raw_index, top_k=None, layers=None,
   apply_steering=True, raw=False)` replays the producing forward and returns
   the `scope="replay"` envelope with attached `jlens/`/`slens/` probes scored

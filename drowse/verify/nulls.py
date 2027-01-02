@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, replace
@@ -13,6 +14,7 @@ from uuid import uuid4
 import numpy as np
 import torch
 
+from drowse.base.paths import tensor_filename_for_variant
 from drowse.errors import ManifoldArityError, WhitenerError
 from drowse.generation.results import RunSet
 from drowse.generation.sampling import SamplingConfig
@@ -25,9 +27,11 @@ from drowse.steering.composer import SteeringScope, affine_manifold_push
 from drowse.steering.grammar import ManifoldTerm, split_layer_clause
 from drowse.steering.terms import Steering, term_entry
 from drowse.steering.triggers import Trigger
+from drowse.store.manifold_authoring import iter_manifold_folders
 from drowse.store.templates import TemplateFolder, resolve_template
 from drowse.verify.counterbalanced import ChoiceHost
 from drowse.verify.errors import NullArenaError, VerifyError, nonblank
+from drowse.verify.trials import Trial, metric_digest, now, record_trial
 
 
 class TargetHost(Protocol):
@@ -65,6 +69,9 @@ class ProfileRegistry(Protocol):
 
 
 class NullHost(TargetHost, ChoiceHost, Protocol):
+    @property
+    def model_id(self) -> str: ...
+
     @property
     def registry(self) -> ProfileRegistry: ...
 
@@ -136,6 +143,33 @@ def resolve_target(host: TargetHost, selector: str, layers: LayerSelector = None
         source = host.profiles[split_layer_clause(key)[0]]
     writes = {i: source[i].detach().cpu().float().reshape(-1) for i in selected}
     return Target(writes, bases, metric, key, entry if isinstance(entry, ManifoldTerm) else None)
+
+
+def name_target(key: str, model_id: str) -> tuple[str, str]:
+    """The ``ns/name`` concept behind a resolved key, and one spelling of its direction.
+
+    A key may be bare or qualified and may leave out a one- or two-pole
+    concept's default position. All of those are one target. The layer clause
+    is dropped, since a trial lists its layers. A direction that lives only in
+    the session keeps its own name.
+    """
+    selector = split_layer_clause(key)[0]
+    head, _, position = selector.partition("%")
+    path, _, variant = head.partition(":")
+    ns, _, name = path.rpartition("/")
+    filename = tensor_filename_for_variant(model_id, variant or None)
+    found = [
+        (home, folder) for home, folder in iter_manifold_folders(ns or None)
+        if folder.name == name and filename is not None and (folder.folder / filename).is_file()
+    ]
+    if len(found) != 1:
+        return path, selector
+    concept, labels = f"{found[0][0]}/{name}", found[0][1].node_labels
+    if len(labels) == 1:
+        position = ""
+    elif len(labels) == 2:
+        position = position or labels[0]
+    return concept, concept + (f":{variant}" if variant else "") + (f"%{position}" if position else "")
 
 
 def _neutral_frame(metric: LayerWhitener, layer: int) -> torch.Tensor:
@@ -296,6 +330,8 @@ def run_null_arena(
     seed: int = 0,
     alpha: float = 0.5,
     layers: LayerSelector = None,
+    record: bool = True,
+    on_trial: Callable[[Trial], None] | None = None,
 ) -> NullArenaResult:
     """Compare signed lifts over one shared unsteered score.
 
@@ -303,6 +339,10 @@ def run_null_arena(
     ``(1 + count(d >= observed)) / (1 + n_nulls)``. For ``observed > 0``,
     p <= 0.01 gives ``VERIFIED_CAUSAL`` and 0.01 < p <= 0.05 gives
     ``BORDERLINE``. All other outcomes are ``INDISTINGUISHABLE_FROM_NULL``.
+
+    The verdict looks at this test alone. Unless ``record`` is off, the test
+    also joins the model's :mod:`~drowse.verify.trials` log and ``on_trial``
+    receives the entry, which ``family_of`` corrects for the others.
     """
     if (
         type(n_nulls) is not int
@@ -339,6 +379,17 @@ def run_null_arena(
     verdict: Verdict = "INDISTINGUISHABLE_FROM_NULL"
     if observed > 0 and p <= 0.05:
         verdict = "VERIFIED_CAUSAL" if p <= 0.01 else "BORDERLINE"
+    if record:
+        trial = Trial(
+            now(), name_target(target.key, host.model_id)[1], metric_digest(scorer), float(alpha), seed, sorted(target.writes),
+            n_nulls, observed, p,
+        )
+        try:
+            record_trial(host.model_id, trial)
+        except OSError as exc:
+            warnings.warn(f"this null test was not recorded, so later corrections will miss it: {exc}", stacklevel=2)
+        if on_trial is not None:
+            on_trial(trial)
     return NullArenaResult(
         selector,
         alpha,

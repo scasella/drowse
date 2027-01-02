@@ -195,6 +195,71 @@ export interface BackfillReport {
   skip_reasons: Record<string, string>;
 }
 
+export interface CalibrationCandidate {
+  steering: string;
+  alpha: number;
+  band: "selected" | "early" | "middle" | "late";
+  layers: number[];
+  tune: CalibrationMetrics;
+}
+
+/** The intended answer opening and one contrast, never a generated judge score. */
+export interface CalibrationCase {
+  split: "tune" | "holdout";
+  kind: "target" | "preserve";
+  prompt: string;
+  preferred: string;
+  other: string;
+}
+
+export interface CalibrationMetrics {
+  gain: number;
+  advantage: number | null;
+  improved: number;
+  targets: number;
+  worst_drop: number;
+  controls: number;
+  baseline_misses: number;
+  regressions: number;
+  passed: boolean;
+  scores: CalibrationScore[];
+}
+
+export interface CalibrationReport {
+  format_version?: 1;
+  model: StudyModel;
+  spec: CalibrationSpec;
+  candidates: CalibrationCandidate[];
+  selected: number | null;
+  holdout: CalibrationMetrics | null;
+  prompted_tune: CalibrationMetrics | null;
+  prompted_holdout: CalibrationMetrics | null;
+  outcome: "no_match" | "failed" | "passed";
+}
+
+/** P(preferred) among the two choices, and their unnormalized log odds in nats. */
+export interface CalibrationScore {
+  case_index: number;
+  base: number;
+  after: number;
+  base_log_odds: number;
+  log_odds: number;
+  preferred_tokens: number;
+  other_tokens: number;
+}
+
+/** A preregistered grid, disjoint cases and thresholds in probability units. */
+export interface CalibrationSpec {
+  selector: string;
+  cases: CalibrationCase[];
+  alphas?: number[];
+  scan_bands?: boolean;
+  min_gain?: number;
+  max_drop?: number;
+  instruction?: string | null;
+  min_advantage?: number | null;
+}
+
 /** ``CastMember.to_dict()`` plus the server-derived ``origin``. */
 export interface CastMemberJSON {
   recipe: RecipeJSON | null;
@@ -291,6 +356,40 @@ export interface CollisionToken {
   new_top1: number;
   reference_id: number;
   probability_drop: number;
+}
+
+/** A standalone prompt, a recipe and/or an instruction, and matched sampling. */
+export interface CompareSpec {
+  prompt: string;
+  steering?: string | null;
+  instruction?: string | null;
+  max_tokens?: number;
+  temperature?: number;
+  seed?: number;
+  raw?: boolean;
+  trace?: "off" | "bands" | "layers";
+}
+
+export interface ComparedReply {
+  condition: "base" | "steered" | "prompted";
+  text: string;
+  finish_reason: "stop" | "length" | "stop_sequence" | "cancelled" | "reflex_stop";
+  prompt_tokens: number;
+  shared_prefix: number;
+  mean_kl: number;
+  mean_entropy: number;
+  repetition_rate: number;
+  zone: "safe" | "caution" | "collapse";
+  tokens: TokenComparison[];
+}
+
+export interface ComparisonReport {
+  format_version?: 1;
+  model: StudyModel;
+  spec: CompareSpec;
+  conditions: ("base" | "steered" | "prompted")[];
+  replies: ComparedReply[];
+  effects: LayerEffect[];
 }
 
 export interface CompileResponse {
@@ -603,6 +702,15 @@ export interface JointLogprobsJSON {
   parent_id: string | null;
   rows: JointLogprobRowJSON[];
   n_rank1_changed: number;
+}
+
+/** The steered answer rescored without the listed writes, in raw token order. */
+export interface LayerEffect {
+  layers: number[];
+  without_logprobs: number[];
+  without_top_ids: number[];
+  without_top_text: string[];
+  without_top_logprobs: number[];
 }
 
 export interface LeakageReport {
@@ -932,6 +1040,7 @@ export interface MemoryStatus {
   aborts: number;
   rope: RopeCheck;
   sidecar: RegisterTelemetry | null;
+  sidecar_unavailable: string | null;
 }
 
 /**
@@ -1013,6 +1122,7 @@ export interface NodeDiffJSON {
 
 export interface NullArenaJSON {
   result_id?: string;
+  family: TrialFamilyJSON;
   selector: string;
   alpha: number;
   seed: number;
@@ -1331,6 +1441,29 @@ export interface ReplayParity {
   rope: RopeCheck;
 }
 
+export interface RivalJSON {
+  selector: string;
+  cosine: number;
+  pole: number;
+  lift: number;
+  isolated_lift: number | null;
+}
+
+/** The target beside every other fitted concept at one dose, strongest rival first. */
+export interface RivalReportJSON {
+  selector: string;
+  alpha: number;
+  metric: string;
+  baseline: number;
+  lift: number;
+  isolated_lift: number | null;
+  unique: number | null;
+  matching: number;
+  rivals: RivalJSON[];
+  skipped: Record<string, string>;
+  verdict: "SPECIFIC" | "ENTANGLED" | "NONSPECIFIC" | "NO_LIFT";
+}
+
 export interface RopeCheck {
   supported: boolean;
   passed: boolean | null;
@@ -1524,6 +1657,7 @@ export interface SourceSwitchResponse {
 export interface SourcesResponse {
   sources: InstrumentSourceJSON[];
   releases?: SaeReleaseJSON[];
+  release_notice?: string;
   providers?: LensProviderJSON[];
   band?: LensBandJSON;
   fit_documents?: number;
@@ -1639,6 +1773,19 @@ export interface SteeringValidationResponse {
   parts?: SteeringPartJSON[];
 }
 
+/** Base-model identity, without paths to local state or live credentials. */
+export interface StudyModel {
+  model_id: string;
+  n_layers: number;
+  backend: string;
+  kv_policy_digest: string;
+  fingerprint: string;
+  dtype: string;
+  quantization: string;
+  grammar_digest: string;
+  drowse_version: string;
+}
+
 export interface SubstrateInfo {
   n_layers: number;
   passes: number;
@@ -1724,6 +1871,14 @@ export interface TokenAnatomy {
   context: string[] | null;
 }
 
+export interface TokenComparison {
+  observed: TokenOdds;
+  ranks: number[];
+  top_ids: number[];
+  kl: number[];
+  alternatives: TokenOdds[];
+}
+
 /**
  * Where the S read's token mask comes from: a bound neuron-lens catalog's
  * token counts (``"catalog"``), the model's corpus counts (``"corpus"``,
@@ -1735,6 +1890,13 @@ export interface TokenMaskJSON {
   source: "catalog" | "corpus" | "tokenizer";
   detail: string;
   kept: number | null;
+}
+
+/** One vocabulary entry. All parallel lists use the report's condition order. */
+export interface TokenOdds {
+  token_id: number;
+  text: string;
+  logprobs: number[];
 }
 
 /** One ranked token of a lens read half (``lens.read.TokenScore``). */
@@ -1810,6 +1972,15 @@ export interface TreeRestoreResponse {
   root_id: string;
   active_node_id: string;
   nodes: number;
+}
+
+/** One test's p-value corrected for every recorded test that shares its target or metric. */
+export interface TrialFamilyJSON {
+  size: number;
+  adjusted_p: number;
+  level: number;
+  survives: boolean;
+  nulls_needed: number;
 }
 
 /**

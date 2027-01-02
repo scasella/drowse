@@ -4,7 +4,6 @@ from __future__ import annotations
 import base64
 import binascii
 import os
-from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, FastAPI
@@ -13,8 +12,8 @@ from typing_extensions import TypedDict
 
 from drowse.errors import MemorySurgeryError
 from drowse.memory.lineage import ReplayParity, RopeCheck, verify_cold_replay_parity
-from drowse.memory.register_sidecar import RegisterSidecar, RegisterTelemetry
-from drowse.memory.register_v41 import resolve_checkpoint_path
+from drowse.memory.register_sidecar import RegisterSidecar, RegisterTelemetry, sidecar_final_norm
+from drowse.memory.register_v41 import inspect_safetensors_kind, prototype_slots, resolve_checkpoint_path
 from drowse.memory.transplant import Component, StateTransplantSpec, TransplantResult, run_state_transplant
 from drowse.server.runtime import NativeRequest, exclusive_or_busy, run_in_thread, session_lock
 from drowse.session.session import DrowseSession
@@ -30,6 +29,7 @@ class MemoryStatus(TypedDict):
     aborts: int
     rope: RopeCheck
     sidecar: RegisterTelemetry | None
+    sidecar_unavailable: str | None
 
 
 class StateExport(TypedDict):
@@ -87,12 +87,18 @@ def register_memory_routes(app: FastAPI) -> None:
         with exclusive_or_busy(session):
             cache = session.prefix_cache
             entry = cache.entry
+            unavailable = None
+            try:
+                sidecar_final_norm(session._forward_model())
+            except MemorySurgeryError as exc:
+                unavailable = str(exc)
             return MemoryStatus(
                 lineage_key=session.cache_lineage(bool(entry and entry.static)).digest(),
                 prefix_lineage_key=entry.lineage_key.digest() if entry else None,
                 prefix_tokens=entry.prefix_len if entry else 0, hits=cache.hits, misses=cache.misses,
                 lineage_mismatches=cache.lineage_mismatches, aborts=cache.aborts, rope=session.rope_check,
                 sidecar=session.sidecar.telemetry() if session.sidecar else None,
+                sidecar_unavailable=unavailable,
             )
 
     @router.get("/status")
@@ -122,22 +128,40 @@ def register_memory_routes(app: FastAPI) -> None:
                 if options.checkpoint_path is not None and options.checkpoint_base64 is not None:
                     raise MemorySurgeryError("Supply either checkpoint_path or checkpoint_base64")
                 fingerprint = session.cache_lineage().loaded_model_fingerprint
-                source: Path | bytes | None = None
+                source: bytes | None = None
                 if options.checkpoint_path is not None:
-                    source = resolve_checkpoint_path(
+                    path = resolve_checkpoint_path(
                         options.checkpoint_path,
                         root=os.getenv("DROWSE_SIDECAR_ROOT") or os.getenv("DROWSE_ADAPTER_ROOT"),
                     )
+                    try:
+                        source = path.read_bytes()
+                    except OSError as exc:
+                        raise MemorySurgeryError("Cannot read register file") from exc
                 elif options.checkpoint_base64 is not None:
                     source = _decode(options.checkpoint_base64)
+                state = _decode(options.safetensors_base64) if options.safetensors_base64 is not None else None
+                # A file from Save state can reopen its zero-readback prototype
+                # directly. A trained bank also needs the original weights.
+                if source is not None and inspect_safetensors_kind(source) != "v41_checkpoint":
+                    if state is not None:
+                        raise MemorySurgeryError("Supply one saved state, or a trained checkpoint and its state")
+                    state, source = source, None
                 if source is not None:
                     candidate = RegisterSidecar.from_checkpoint(
                         source, model=session._forward_model(), model_fingerprint=fingerprint,
                     )
                 else:
-                    candidate = RegisterSidecar(session.model_info["hidden_dim"], fingerprint, n_slots=options.n_slots)
-                if options.safetensors_base64 is not None:
-                    candidate.import_state(_decode(options.safetensors_base64))
+                    slots = options.n_slots
+                    if state is not None:
+                        if inspect_safetensors_kind(state) != "prototype_state":
+                            raise MemorySurgeryError("Load the matching trained checkpoint first, then import its state")
+                        slots = prototype_slots(state)
+                        if "n_slots" in options.model_fields_set and slots != options.n_slots:
+                            raise MemorySurgeryError("Bank size does not match the saved state")
+                    candidate = RegisterSidecar(session.model_info["hidden_dim"], fingerprint, n_slots=slots)
+                if state is not None:
+                    candidate.import_state(state)
                 session.attach_sidecar(candidate)
                 return snapshot()
         async with session_lock(app):

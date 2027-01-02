@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { Switch } from "@stdlogits/logprob";
   import Select from "../../lib/Select.svelte";
   import { runtimeClient } from "../../lib/runtime/client";
@@ -50,9 +49,6 @@
     catch (err) { error = userFacingError(err); }
     finally { busy = false; }
   }
-  onMount(() => {
-    if (!embedded) void run(refreshAdapters);
-  });
 
   function evaluate(action: "compare" | "scan" | RepairMode) {
     if (!service || disabled || !prompt) return;

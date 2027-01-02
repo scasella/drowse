@@ -370,7 +370,7 @@ def test_slens_gate_and_aggregate_through_a_generation(make_tiny_session: Any) -
         assert session._read_plane.resolve_gates().lens_keys == {"slens/a"}
     result = session.generate(
         "Say hi.", steering="0.3 slens/a@when:slens/a>3",
-        sampling=SamplingConfig(max_tokens=3), stateless=True, thinking=False,
+        sampling=SamplingConfig(max_tokens=3, seed=1), stateless=True, thinking=False,
     ).first
     lens = cast(dict[str, Any], result.measurements)["instruments"]["lens"]
     reading = lens["readings"]["slens/a"]
@@ -392,7 +392,7 @@ def test_the_lens_binding_names_each_familys_source(make_tiny_session: Any) -> N
 
     def binding() -> Any:
         result = session.generate(
-            "Say hi.", sampling=SamplingConfig(max_tokens=2), stateless=True, thinking=False,
+            "Say hi.", sampling=SamplingConfig(max_tokens=2, seed=1), stateless=True, thinking=False,
         ).first
         return cast(dict[str, Any], result.measurements)["instruments"]["lens"]["binding"]
 
@@ -820,7 +820,7 @@ def test_a_mid_only_r_source_leaves_jlens_probes_layerless_and_generation_runs(
     assert session.lens.resident().sites == ("mid",)
     assert session.lens.probes["jlens/a"]["layers"] == []
     result = session.generate(
-        "Say hi.", sampling=SamplingConfig(max_tokens=2), stateless=True, thinking=False,
+        "Say hi.", sampling=SamplingConfig(max_tokens=2, seed=1), stateless=True, thinking=False,
     ).first
     assert result.token_count >= 1
 

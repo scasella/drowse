@@ -233,6 +233,14 @@ unless marked otherwise.
 
 - `/verify/{envelope,null-test,counterbalanced}` returns a report. With
   `capture: true` it also retains evidence and returns a `result_id` for sealing.
+  `null-test` adds `family`, the p-value corrected over the trial log. It stays
+  out of the sealed report, which must reproduce from its own receipts.
+- `/verify/rivals` scores the other fitted concepts at the target's dose. It
+  takes the null test's metric fields and has no evidence capture.
+- `/verify/compare` accepts `CompareSpec` and returns `ComparisonReport`.
+  `/verify/calibrate` accepts `CalibrationSpec` and returns `CalibrationReport`.
+  Both support JSON or SSE progress. They use an isolated verification
+  scope and have no witness capture or audit-ticket access.
 - `/witness/{xray,seal}` runs checks or seals a result or loom snapshot.
   `GET /witness/bundles/{bundle_sha256}` downloads the ZIP.
   `/witness/audit/{open,upload}` issues tickets for `/witness/{verify,replay,sign}`.
@@ -240,6 +248,8 @@ unless marked otherwise.
   manage mounts. `/adapters/{audit,compare,collide,leakage}` inspects them.
 - `GET /memory/status`, `/memory/{parity,transplant}` and
   `/memory/sidecar/{attach,import,reset,export,detach}` inspect or change memory.
+  The status includes `sidecar_unavailable` when final norm hooks are unsupported.
+  The attach route accepts a saved prototype or trained checkpoint by path or upload.
   Attach a prototype or supply one RegisterLoRA checkpoint via
   `checkpoint_base64` or `checkpoint_path`. Resolve server paths including
   symlinks under `DROWSE_SIDECAR_ROOT`, falling back to `DROWSE_ADAPTER_ROOT`.
@@ -258,7 +268,7 @@ unless marked otherwise.
 ## Long-running operations (`operations.py`)
 
 **Progress operations** (`/extract`, manifold `install` / `generate` / `fit`, template
-`score`) go through `run_operation`: a server-owned task holds the session lock for the job's
+`score`, verification `compare` / `calibrate`) go through `run_operation`. A server-owned task holds the session lock for the job's
 real lifetime and the response is a view of it.
 
 - `Accept: text/event-stream` waits for the lock unbounded, then streams `event: progress
@@ -266,7 +276,10 @@ real lifetime and the response is a view of it.
   status}`, with a `: heartbeat` comment after 15 s idle. Progress is coalesced into a 256-line
   queue (oldest dropped); the terminal frame never waits on a consumer that left. Otherwise one
   JSON body under the bounded lock wait. Without a receipt, an SSE client that leaves while the
-  job is queued withdraws it; a started job runs to completion.
+  job is queued withdraws it. A started job runs to completion unless the read-only
+  job opts into `cancel_on_disconnect` (compare and calibrate). These signal
+  the worker to stop between steps and keep the lock until it exits. Jobs with
+  receipts continue after disconnect.
 - **Receipts.** `X-Drowse-Request-Id` (1-128 of `[A-Za-z0-9._:-]`) admits the operation into
   `OperationLedger` under a fingerprint of `[kind, path, model_id, body]`; a reused id is 409,
   128 active receipts 503. `GET /drowse/v1/operations/{id}` returns `state`

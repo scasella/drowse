@@ -38,6 +38,7 @@ models/<safe>/
   neutral_activations.json           pointer -> neutral_activations.layer-<L>.gen-<hex>.safetensors
   alignments/<safe_src>.json         pointer -> <safe_src>.layer-<L>.gen-<hex>.safetensors
   manifold_capture/<sha>.{centroids,rows}.layer_<L>.safetensors   (fit/capture_cache.py)
+  trials.jsonl                     every null test run on the model (verify/trials.py); a record, not a cache
   lens/, sae/, units/{contrast,catalog}/, tokens/counts.safetensors   (their packages' AGENTS.md)
 .staging/<uuid>/, .staging/backup/<path>    whole-folder builds and the parked old folder of a swap
 ```

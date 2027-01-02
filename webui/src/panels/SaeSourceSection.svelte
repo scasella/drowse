@@ -241,6 +241,9 @@
     {/if}
   {/snippet}
   {#snippet messages()}
+    {#if saeSourceState.releaseNotice}
+      <p class="hint">{saeSourceState.releaseNotice}</p>
+    {/if}
     {#if saeLoad.state.running && saeLoad.state.message}
       <p class="hint" role="status" aria-live="polite"><MorphText text={saeLoad.state.message} /></p>
     {/if}

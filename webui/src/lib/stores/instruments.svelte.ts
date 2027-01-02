@@ -564,10 +564,11 @@ export function saeReadoutForDisplay(): SaeFeatureJSON[] {
 export const saeSourceState: {
   sources: InstrumentSourceJSON[];
   releases: SaeReleaseJSON[];
+  releaseNotice: string | null;
   loading: boolean;
   busy: boolean;
   error: string | null;
-} = $state({ sources: [], releases: [], loading: false, busy: false, error: null });
+} = $state({ sources: [], releases: [], releaseNotice: null, loading: false, busy: false, error: null });
 
 export async function refreshSaeSources(): Promise<void> {
   if (saeSourceState.loading) return;
@@ -576,8 +577,10 @@ export async function refreshSaeSources(): Promise<void> {
     const result = await apiInstruments.sources("sae");
     saeSourceState.sources = result.sources;
     saeSourceState.releases = (result.releases ?? []).filter((row) => row.source !== "local");
+    saeSourceState.releaseNotice = result.release_notice ?? null;
     saeSourceState.error = null;
   } catch (e) {
+    saeSourceState.releaseNotice = null;
     saeSourceState.error = userFacingError(e, "Learned-feature sources could not be refreshed.");
   } finally {
     saeSourceState.loading = false;

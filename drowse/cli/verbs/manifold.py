@@ -19,7 +19,7 @@ from drowse.cli.context import (
     split_ref, user_errors,
 )
 from drowse.cli.spec import (
-    DESCRIPTION, FORCE, JSON, MODEL, MODEL_LOAD, MODEL_OPT, MODEL_REQ, NO_DLS, VERBOSE,
+    BACKEND, DESCRIPTION, FORCE, JSON, MODEL, MODEL_LOAD, MODEL_OPT, MODEL_REQ, NO_DLS, VERBOSE,
     OneOf, Verb, arg, layers_arg, positive_int, smoothing,
 )
 
@@ -65,7 +65,9 @@ def _fit_noop(
     """The weight-free proof that this fit is already exact, or ``None``."""
     from drowse.fit.preflight import preflight_manifold_fit_noop
 
-    if args.force or not (folder / "manifold.json").exists():
+    # The weight-free loader proves a torch fingerprint. A native MLX fit
+    # checks its own checkpoint identity after opening the session.
+    if args.force or getattr(args, "backend", "torch") == "mlx" or not (folder / "manifold.json").exists():
         return None
     return preflight_manifold_fit_noop(
         folder, model_id=args.model, layer_indices=layers,
@@ -288,6 +290,16 @@ def run_bake(args: argparse.Namespace) -> None:
         force=args.force, strict=args.strict,
     )
     print(f"Baked manifold written to {dst}")
+
+
+def run_isolate(args: argparse.Namespace) -> None:
+    with open_session(args) as session:
+        result = session.isolate(args.name, args.concept, args.against, force=args.force)
+    if args.json_output:
+        emit_json({"name": f"local/{args.name}", "mean_unique": result.mean_unique, "unique": result.unique})
+        return
+    print(f"Saved local/{args.name}. {result.mean_unique:.0%} of {args.concept} was unique to it, "
+          f"rescaled to the original dose.")
 
 
 def run_merge(args: argparse.Namespace) -> None:
@@ -826,7 +838,7 @@ GROUP = Verb(
             ),
             args=(
                 arg("target", help="Manifold name or folder path"),
-                MODEL_REQ, MODEL_LOAD, FORCE,
+                MODEL_REQ, MODEL_LOAD, BACKEND, FORCE,
                 layers_arg("Fit only these layers (default: all; workspace = "
                            "the 40-90%% depth band)"),
                 arg("--sae", default=None, metavar="RELEASE",
@@ -870,6 +882,22 @@ GROUP = Verb(
                 arg("-s", "--strict", action="store_true",
                     help="Require identical layer coverage across components"),
                 MODEL_OPT,
+            ),
+        ),
+        Verb(
+            "isolate", "Save the part of a vector that other concepts cannot explain",
+            run=run_isolate,
+            description=(
+                "Remove the joint span of other fitted concepts from one vector "
+                "in the Mahalanobis metric, keep its per-layer dose, and save "
+                "the result under local/."
+            ),
+            args=(
+                arg("name", help="New vector name (written under local/)"),
+                arg("concept", help="Concept to isolate (name or ns/name)"),
+                arg("--against", nargs="+", metavar="CONCEPT",
+                    help="Concepts to remove (default: every other one fitted for the model)"),
+                MODEL_REQ, MODEL_LOAD, FORCE, JSON,
             ),
         ),
         Verb(

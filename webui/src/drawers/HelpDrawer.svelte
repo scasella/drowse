@@ -4,6 +4,7 @@
   import { Expander, IconButton } from "@stdlogits/logprob";
   import { closeDrawer } from "../lib/stores.svelte";
   import { getRuntimeManifoldFitMaxIntrinsicDim } from "../lib/runtime/registry";
+  import { runtimeClient } from "../lib/runtime/client";
   import { CONTACT_ADDRESS } from "../lib/contact";
 
   // The platform's modifier, so the key hints are right on Linux and Windows too. ``navigator``
@@ -16,6 +17,10 @@
 
   const places = [
     { name: "Workbench", what: "The thread you are on, the conversation, and whatever you select: a token layer by layer, a probe, a steering term. With nothing selected, the instruments." },
+    ...(runtimeClient.verify?.compare ? [{
+      name: "Compare",
+      what: "Run one prompt with steering or a written instruction. Blind review hides the labels. Select a token to inspect its odds and trace the layers that changed them. Find strength tests a recipe on fresh examples.",
+    }] : []),
     { name: "Units", what: "The model's neurons and heads on this conversation, token by token." },
     { name: "Lens", what: "What each layer reads and is disposed to say, token by token." },
     { name: "Probes", what: "The concepts you read by, token by token." },

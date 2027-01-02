@@ -483,6 +483,15 @@ def inspect_safetensors_kind(data: bytes) -> Literal["prototype_state", "v41_sta
     raise MemorySurgeryError("Unknown register safetensors format")
 
 
+def prototype_slots(data: bytes) -> Literal[16, 32]:
+    """Choose a supported bank size before allocating. Full validation is in import_state."""
+    shape = safetensors_header(data).get("slots", {}).get("shape")
+    if (not isinstance(shape, list) or len(shape) != 2 or type(shape[0]) is not int
+            or shape[0] not in (16, 32) or shape[1] != 256):
+        raise MemorySurgeryError("Expected a saved prototype with 16 or 32 slots of width 256")
+    return 16 if shape[0] == 16 else 32
+
+
 def load_register_tensors(data: bytes) -> tuple[dict[str, Tensor], dict[str, str]]:
     meta = safetensors_header(data).get("__metadata__", {})
     try:

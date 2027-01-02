@@ -19,7 +19,9 @@
   import { Icon } from "@stdlogits/logprob";
   import { Expander } from "@stdlogits/logprob";
   import RecipeBar from "./RecipeBar.svelte";
-  import { selection, clearSelection } from "../lib/stores/selection.svelte";
+  import CompareStarters from "./workbench/CompareStarters.svelte";
+  import { studyJob } from "../lib/stores/compare.svelte";
+  import { selection, clearSelection, termOpen } from "../lib/stores/selection.svelte";
   import { workbenchUi } from "../lib/stores/workbench.svelte";
   /** On a phone the workbench lays the log, the inspector sheet and this dock out as one column. */
   let { phone = false }: { phone?: boolean } = $props();
@@ -125,6 +127,12 @@
 
   let input = $state("");
   let chatRef: HTMLDivElement | null = $state(null);
+  let dockTools: HTMLDivElement | null = $state(null);
+  // A selection can come from the bottom of the picker, or from another
+  // instrument. Start the new editor at its controls, never at the old offset.
+  $effect(() => {
+    if (termOpen.name !== null && dockTools) dockTools.scrollTop = 0;
+  });
   let textareaRef: HTMLTextAreaElement | null = $state(null);
   let clearConversationArmed = $state(false);
   let rolePlanOpen = $state(false);
@@ -506,7 +514,7 @@
   const hasText = $derived(input.trim() !== "");
   const appendSelected = $derived(generatedRole === null);
   const primaryDisabled = $derived(
-    !loomTree.loaded || !rolesValid || (!hasText && generatedRole === null),
+    !loomTree.loaded || !rolesValid || studyJob.mode !== null || (!hasText && generatedRole === null),
   );
 
   const inputPlaceholder = $derived(
@@ -516,6 +524,7 @@
   const sendLabel = $derived(appendSelected ? "Add" : "Send");
 
   function doSend(): void {
+    if (studyJob.mode) return;
     const text = hasText ? input : "";
     const replaceSlot = consumePulledSlot();
     if (!text) {
@@ -1255,8 +1264,12 @@
     <div class="log-content" bind:this={logContentRef}>
     {#if chatLog.turns.length === 0}
       <div class="empty" in:rise out:fadeOut>
-        <span class="dw-mark">{modelShort}</span>
-        <p class="meta">{sessionState.info?.is_base_model ? "Write the opening text below" : "Write the first message below"}</p>
+        {#if runtimeClient.verify?.compare && !sessionState.info?.is_base_model}
+          <CompareStarters />
+        {:else}
+          <span class="dw-mark">{modelShort}</span>
+          <p class="meta">{sessionState.info?.is_base_model ? "Write the opening text below" : "Write the first message below"}</p>
+        {/if}
       </div>
     {:else if twoColumns && !pinnedActive}
       <!-- An automatic comparison, one row a turn so each comparison sits beside the reply it
@@ -1313,54 +1326,55 @@
   </div>
 
   <div class="dock">
-    <PendingBubbles />
-    {#if readingOpen}{@render readingTools()}{/if}
+    <div class="dock-tools" bind:this={dockTools}>
+      <PendingBubbles />
+      {#if readingOpen}{@render readingTools()}{/if}
 
-    <StatusFooter />
-    <RecipeBar />
+      <StatusFooter />
+      <RecipeBar />
 
-    <div class="turn-plan-shell" bind:this={rolePlanShell}>
-      {#if rolePlanOpen}
-        <div id="turn-role-controls" class="turn-plan" aria-label="Next turn" in:rise>
-          <label class="plan-card">
-            <span class="head">You write as</span>
-            <Combobox value={authoredRoleValue} options={roleLabelOptions} onchange={selectAuthoredRole}
-              disabled={!roleSupportsCustomLabel(authoredRole)} invalid={!authoredRoleValid}
-              placeholder={authoredRole === "user" ? defaultUserLabel : defaultAssistantLabel}
-              ariaLabel="You write as" ariaDescribedby={!authoredRoleValid ? "role-label-error" : undefined} />
-          </label>
-          <label class="plan-card">
-            <span class="head">The model writes as</span>
-            <Combobox value={continuationRole === "none" ? "" : continuationRoleValue} options={roleLabelOptions}
-              onchange={selectContinuationRole} disabled={!continuationRoleEditable} invalid={!continuationRoleValid}
-              placeholder={continuationRole === "user" ? defaultUserLabel : defaultAssistantLabel}
-              ariaLabel="Model writes as" ariaDescribedby={!continuationRoleValid ? "role-label-error" : undefined} />
-          </label>
-          <div class="dw-row plan-actions">
-            <button type="button" class="dw-text" disabled={!canSwapPlan} onclick={swapPlanRoles}>Swap</button>
-            <Switch checked={generatedRole !== null} onchange={setReplyEnabled} label="Reply" hint="Generate a model reply" />
-            <button type="button" class="dw-text" disabled={!rolesValid} onclick={() => openDrawer("cast")}>Role settings</button>
-            <button type="button" class="dw-text plan-minimize" aria-expanded="true" aria-controls="turn-role-controls"
-              onclick={() => setRolePlanOpen(false)}>Done</button>
+      <div class="turn-plan-shell" bind:this={rolePlanShell}>
+        {#if rolePlanOpen}
+          <div id="turn-role-controls" class="turn-plan" aria-label="Next turn" in:rise>
+            <label class="plan-card">
+              <span class="head">You write as</span>
+              <Combobox value={authoredRoleValue} options={roleLabelOptions} onchange={selectAuthoredRole}
+                disabled={!roleSupportsCustomLabel(authoredRole)} invalid={!authoredRoleValid}
+                placeholder={authoredRole === "user" ? defaultUserLabel : defaultAssistantLabel}
+                ariaLabel="You write as" ariaDescribedby={!authoredRoleValid ? "role-label-error" : undefined} />
+            </label>
+            <label class="plan-card">
+              <span class="head">The model writes as</span>
+              <Combobox value={continuationRole === "none" ? "" : continuationRoleValue} options={roleLabelOptions}
+                onchange={selectContinuationRole} disabled={!continuationRoleEditable} invalid={!continuationRoleValid}
+                placeholder={continuationRole === "user" ? defaultUserLabel : defaultAssistantLabel}
+                ariaLabel="Model writes as" ariaDescribedby={!continuationRoleValid ? "role-label-error" : undefined} />
+            </label>
+            <div class="dw-row plan-actions">
+              <button type="button" class="dw-text" disabled={!canSwapPlan} onclick={swapPlanRoles}>Swap</button>
+              <Switch checked={generatedRole !== null} onchange={setReplyEnabled} label="Reply" hint="Generate a model reply" />
+              <button type="button" class="dw-text" disabled={!rolesValid} onclick={() => openDrawer("cast")}>Role settings</button>
+              <button type="button" class="dw-text plan-minimize" aria-expanded="true" aria-controls="turn-role-controls"
+                onclick={() => setRolePlanOpen(false)}>Done</button>
+            </div>
           </div>
+        {/if}
+      </div>
+
+      {#if !rolesValid}
+        <p id="role-label-error" class="meta role-error" role="alert">
+          Use lowercase letters, numbers, periods, underscores, or hyphens for role names.
+        </p>
+      {/if}
+
+      {#if thinkingInputSupported && thinkingOpen}
+        <div class="thinking-box" transition:expand>
+          <textarea class="thinking-input" bind:value={thinkingDraft} dir="auto" rows="2" spellcheck="false"
+            placeholder="Reasoning for this line" aria-label="Reasoning for the next authored line"></textarea>
+          {#if stripsHistoryThinking}<p class="meta">This model uses it for one turn only.</p>{/if}
         </div>
       {/if}
     </div>
-
-    {#if !rolesValid}
-      <p id="role-label-error" class="meta role-error" role="alert">
-        Use lowercase letters, numbers, periods, underscores, or hyphens for role names.
-      </p>
-    {/if}
-
-    {#if thinkingInputSupported && thinkingOpen}
-      <div class="thinking-box" transition:expand>
-        <textarea class="thinking-input" bind:value={thinkingDraft} dir="auto" rows="2" spellcheck="false"
-          placeholder="Reasoning for this line" aria-label="Reasoning for the next authored line"></textarea>
-        {#if stripsHistoryThinking}<p class="meta">This model uses it for one turn only.</p>{/if}
-      </div>
-    {/if}
-
     <form
       id="conversation-composer"
       class="dw-compose"
@@ -1570,7 +1584,7 @@
   .log:focus-visible { outline-offset: -2px; border-radius: var(--r-box); }
   .log-content { display: grid; align-content: start; gap: var(--s6); min-width: 0; padding: var(--s1) var(--s1) var(--s5); }
   .raw-host { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-  .empty { display: grid; gap: var(--s2); justify-items: start; padding-top: var(--s7); }
+  .empty { display: grid; gap: var(--s2); justify-items: start; padding-top: clamp(0px, 4dvh, var(--s7)); }
 
   .dw-seat.end { justify-self: end; }
   .dw-under.end { justify-content: flex-end; }
@@ -1613,7 +1627,37 @@
   .ab-cell { min-width: 0; }
   .pin-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
 
-  .dock { display: grid; gap: var(--s2); flex: none; min-width: 0; padding-top: var(--s2); }
+  /* On a laptop a term and its layer strip can already be taller than the whole
+     workbench. Only the tools scroll. Keep Send and Stop outside that scroll. */
+  .dock {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: var(--s2);
+    flex: 0 1 auto;
+    min-width: 0;
+    min-height: 0;
+    max-height: calc(100% - min(72px, 10dvh));
+    padding-top: var(--s2);
+  }
+  .dock-tools {
+    display: grid;
+    align-content: start;
+    min-width: 0;
+    gap: var(--s2);
+    overflow-y: auto;
+    overflow-anchor: none;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-inline: var(--s1);
+    margin-inline: calc(-1 * var(--s1));
+  }
+  /* In a single column an empty conversation needn't reserve log space
+     for part of a starter card behind a tall steering editor. In landscape
+     the starters have a column of their own and remain useful. */
+  @media (min-height: 521px), (max-width: 479px) {
+    .chat:has(.dock-tools :global(.editor)) .empty { display: none; }
+    .chat:has(.empty) .dock:has(:global(.editor)) { max-height: 100%; }
+  }
   .reading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); padding: var(--s2) 0; }
   .ctl { display: inline-flex; align-items: center; gap: var(--s2); color: var(--ink2); font: var(--type-control); }
   .ctl-input { height: 36px; padding: 0 var(--s3); border: 0; border-radius: var(--r-pill); background: var(--wash); color: var(--ink); font: var(--type-small); }

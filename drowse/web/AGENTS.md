@@ -35,11 +35,12 @@ duplicates).
 cd webui && npm ci   # Node 24.x
 npm run dev          # :5173, proxies /drowse (incl. WS), /v1, /api to :8000
 npm run check        # svelte-check, check-theme, check-runtime-boundary, node suites
-npm run build        # vite build into ../drowse/web/dist + check-build-isolation
+npm run build        # dashboard and offline experiment viewer into ../drowse/web/dist
 ```
 
 - `drowse/web/dist/` is committed and is what wheel users run; commit a rebuild with any change
-  to `webui/src`, `public`, `index.html`, `vite.config.ts`, `scripts/dashboard-assets.mjs` or
+  to `webui/src`, `public`, `index.html`, `vite.config.ts`, `scripts/dashboard-assets.mjs`,
+  `scripts/build-report.mjs`, `drowse/data/formal-openings.json` or
   npm deps. CI runs `npm ci`, `check`, `build`, then fails on any `git status` entry under
   `dist/`. `emptyOutDir` wipes `dist/` each build.
 - Offline witness verification in `lib/witness/verifyWitnessBundle.ts` uses
@@ -246,7 +247,7 @@ the per-token probe path would freeze every sparkline. `createPreparationSlice` 
 background jobs (lens `fetch`/`fit`, SAE `fetch`/`train`) on one poll loop; a family's two
 operations share one server resource, so `check()` resumes only its own.
 
-- **Rooms** (`rooms.svelte.ts`, route `#/lens`, `#/artifacts/packs`): Workbench, Units, Lens,
+- **Rooms** (`rooms.svelte.ts`, route `#/lens`, `#/artifacts/packs`): Workbench, Compare, Units, Lens,
   Probes, Artifacts, Memory, Model. Units, Lens and Probes read the conversation.
   Artifacts holds their setup tools, and every setup link goes to its
   section (`goto("artifacts", "lenses")`). A `ROOM_SECTIONS` entry is a hosted drawer or, with
@@ -254,6 +255,20 @@ operations share one server resource, so `check()` resumes only its own.
   `sectionShown` says which sections this runtime has. Section values are unique across rooms
   and each has a `does` line the palette lists. On a phone the header tabs become the menu's
   Rooms and the shell draws the crumb.
+- **Compare** (`#/compare`) appears when `verify.compare` is available.
+  `verify.calibrate` adds Find strength for chat models. Drafts and results
+  live in memory per model. Opening a JSON setup or report only loads settings.
+  The two result panels also build into `assets/drowse-report.html` as a
+  standalone viewer with no session, stores or network dependencies.
+  `drowse/web/report.py` and `lib/compare/files.ts` embed the report JSON in
+  that template. An exported report includes the prompts and model outputs.
+  `data-blind` on the viewer starts it in `BlindReview`. The shuffled
+  presentation order and reader's preference stay local to the open tab
+  unless the reader downloads a text review.
+  `lib/compare/requests.ts` renders the per-condition compatibility requests
+  and the native study. It never executes them or reads an API key. Live
+  loopback pages can supply the port. Saved files use the default loopback
+  address regardless of where they are opened.
 - **Selection** (`selection.svelte.ts`): what the Inspector shows (none, token, probe, unit),
   `tokenRest`, and `termOpen`. `workbench.svelte.ts`: what the Page shows, the phone sheet,
   the "+ Steer" picker kind (`openSteerPicker`).
@@ -310,7 +325,10 @@ operations share one server resource, so `check()` resumes only its own.
   state on reset or restore, since node IDs can recur. `Chat.svelte`
   renders `reflex_stop` and marks flagged tokens with `.doubt-span`.
 - `panels/rack/ProbeHistory.svelte` runs path backfill and divergence.
-  The probe inspector also hosts `drawers/NullTest.svelte`.
+  The probe inspector also hosts `drawers/NullTest.svelte`. `NullResult.svelte`
+  takes its headline from `family.survives`, never from `verdict` alone, and
+  offers a retest only when no random reached the target. `RivalResults.svelte`
+  shows the strongest rivals. `verify.rivals` is optional on the runtime.
   `TermEditor.svelte` offers **Scan safe α**. `stabilityTrack` colors only
   the scanned part of the dial.
 - `genStatus.active` guards model actions including scans, backfill,

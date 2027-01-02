@@ -6,8 +6,24 @@ import { createRequire } from "node:module";
 import { relative, resolve } from "node:path";
 import { shipsInDashboard } from "./scripts/dashboard-assets.mjs";
 
-const publicDir = resolve(__dirname, "public");
+const root = import.meta.dirname;
+const publicDir = resolve(root, "public");
+const outDir = resolve(root, "../drowse/web/dist");
 const PREFLIGHT = "theme-preflight.js";
+
+/** The report is a separate, self-contained build. Serve its last build in development. */
+function reportViewer(): Plugin {
+  return {
+    name: "drowse-report-viewer",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use("/assets/drowse-report.html", (_request, response) => {
+        response.setHeader("Content-Type", "text/html; charset=utf-8");
+        response.end(readFileSync(resolve(outDir, "assets/drowse-report.html")));
+      });
+    },
+  };
+}
 
 /** Logprob's pre-paint theme script, served at /theme-preflight.js and written into the build from
  *  the package itself. The CSP's ``script-src 'self'`` allows no inline script, so it is a file on
@@ -54,7 +70,7 @@ function dashboardPublicAssets(): Plugin {
 // stale assets between builds — the directory's only consumer is
 // FastAPI's StaticFiles mount, never user-authored files.
 export default defineConfig(({ command }) => ({
-  plugins: [svelte(), dashboardPublicAssets(), logprobThemePreflight()],
+  plugins: [svelte(), dashboardPublicAssets(), logprobThemePreflight(), reportViewer()],
   publicDir: command === "build" ? false : publicDir,
   // Logprob ships TypeScript and .svelte sources for the product to compile; the dependency
   // optimizer can't strip the types out of its .svelte.ts modules, so it goes through the plugins.
@@ -62,29 +78,29 @@ export default defineConfig(({ command }) => ({
   resolve: {
     alias: {
       "@runtime-local-drawer": resolve(
-        __dirname,
+        root,
         "src/drawers/UnavailableRuntimeDrawer.svelte",
       ),
       "@runtime-jlens-source": resolve(
-        __dirname,
+        root,
         "src/panels/JLensSourceSection.svelte",
       ),
       "@runtime-jlens-missing": resolve(
-        __dirname,
+        root,
         "src/drawers/token/JLensMissingState.svelte",
       ),
       "@runtime-sae-source": resolve(
-        __dirname,
+        root,
         "src/panels/SaeSourceSection.svelte",
       ),
       "@runtime-session-drawer": resolve(
-        __dirname,
+        root,
         "src/drawers/SessionAdminDrawer.svelte",
       ),
     },
   },
   build: {
-    outDir: resolve(__dirname, "../drowse/web/dist"),
+    outDir,
     emptyOutDir: true,
     sourcemap: false,
     rollupOptions: {

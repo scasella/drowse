@@ -1,0 +1,1 @@
+export{Q as tick}from"./index-client-DBPK19Rk.js";

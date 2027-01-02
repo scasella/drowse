@@ -921,6 +921,7 @@ class SourcesResponse(TypedDict):
 
     sources: list[InstrumentSourceJSON]
     releases: NotRequired[list[SaeReleaseJSON]]
+    release_notice: NotRequired[str]
     providers: NotRequired[list[LensProviderJSON]]
     band: NotRequired[LensBandJSON]
     fit_documents: NotRequired[int]
@@ -1357,8 +1358,19 @@ class StabilityEnvelopeJSON(TypedDict):
     collapse_alpha: float | None
 
 
+class TrialFamilyJSON(TypedDict):
+    """One test's p-value corrected for every recorded test that shares its target or metric."""
+
+    size: int
+    adjusted_p: float
+    level: float
+    survives: bool
+    nulls_needed: int
+
+
 class NullArenaJSON(TypedDict):
     result_id: NotRequired[str]
+    family: TrialFamilyJSON
     selector: str
     alpha: float
     seed: int
@@ -1370,6 +1382,30 @@ class NullArenaJSON(TypedDict):
     p_value: float
     percentile: float
     verdict: Literal["VERIFIED_CAUSAL", "BORDERLINE", "INDISTINGUISHABLE_FROM_NULL"]
+
+
+class RivalJSON(TypedDict):
+    selector: str
+    cosine: float
+    pole: int
+    lift: float
+    isolated_lift: float | None
+
+
+class RivalReportJSON(TypedDict):
+    """The target beside every other fitted concept at one dose, strongest rival first."""
+
+    selector: str
+    alpha: float
+    metric: str
+    baseline: float
+    lift: float
+    isolated_lift: float | None
+    unique: float | None
+    matching: int
+    rivals: list[RivalJSON]
+    skipped: dict[str, str]
+    verdict: Literal["SPECIFIC", "ENTANGLED", "NONSPECIFIC", "NO_LIFT"]
 
 
 class CrossedS4JSON(TypedDict):

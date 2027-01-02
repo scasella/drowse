@@ -70,6 +70,7 @@ class HiddenCapture:
         # Selected rows from the first multi-token prefill forward (visible
         # authored tokens a loom-attached generation also measures).
         self._prompt_positions: tuple[int, ...] = ()
+        self._prompt_indices: dict[torch.device, torch.Tensor] = {}
         self._prompt_per_layer: dict[int, torch.Tensor] = {}
 
     def _reset_retention(self) -> None:
@@ -109,8 +110,7 @@ class HiddenCapture:
         self._handles = []
         self._reset_retention()
         self._persistent_buffers = {}
-        self._prompt_positions = ()
-        self._prompt_per_layer = {}
+        self.set_prompt_positions([])
         for idx in layer_indices:
             bucket = self._per_layer[idx]
 
@@ -122,14 +122,7 @@ class HiddenCapture:
                         and layer_idx not in self._prompt_per_layer
                         and int(h.shape[1]) > self._prompt_positions[-1]
                     ):
-                        positions = torch.tensor(
-                            self._prompt_positions,
-                            device=h.device,
-                            dtype=torch.long,
-                        )
-                        self._prompt_per_layer[layer_idx] = (
-                            h[0].index_select(0, positions).detach().clone()
-                        )
+                        self._prompt_per_layer[layer_idx] = self._select_prompt(h[0].detach())
                     self._retain(bucket_ref, h[0, -1, :].detach(), layer_idx)
                     if self._incremental and layer_idx == self._max_layer:
                         self._forward_count += 1
@@ -240,8 +233,7 @@ class HiddenCapture:
         # A later transient capture (or a no-probe gen) must not read stale
         # slices through ``ingest_persistent``.
         self._persistent_buffers = {}
-        self._prompt_positions = ()
-        self._prompt_per_layer = {}
+        self.set_prompt_positions([])
 
     def clear(self) -> None:
         self._per_layer = {}
@@ -250,8 +242,7 @@ class HiddenCapture:
         self._reset_retention()
         self._batch_forward_count = 0
         self._persistent_buffers = {}
-        self._prompt_positions = ()
-        self._prompt_per_layer = {}
+        self.set_prompt_positions([])
 
     def set_prompt_positions(self, positions: list[int]) -> None:
         """Retain selected rows from the first multi-token prefill forward.
@@ -263,7 +254,19 @@ class HiddenCapture:
         """
         normalized = tuple(sorted({int(pos) for pos in positions if pos >= 0}))
         self._prompt_positions = normalized
+        self._prompt_indices.clear()
         self._prompt_per_layer = {}
+
+    def _select_prompt(self, rows: torch.Tensor) -> torch.Tensor:
+        """Copy a contiguous span directly, or upload a gather index once per device."""
+        positions = self._prompt_positions
+        if positions[-1] - positions[0] + 1 == len(positions):
+            return rows[positions[0]:positions[-1] + 1].clone()
+        index = self._prompt_indices.get(rows.device)
+        if index is None:
+            index = torch.tensor(positions, device=rows.device, dtype=torch.long)
+            self._prompt_indices[rows.device] = index
+        return rows.index_select(0, index)
 
     def prompt_stacked(self) -> dict[int, torch.Tensor]:
         """Return selected prefill rows as ``{layer: [positions, D]}``."""

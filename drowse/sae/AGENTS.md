@@ -24,6 +24,8 @@ probes and Neuronpedia work without it. Missing, it raises
 `SaeBackendImportError` (400) with the install hint, except that
 `list_sae_releases` returns `[]` when local artifacts exist. SAELens 6 shims
 live in `backend.py`.
+The dashboard's combined source list keeps local rows and returns
+`release_notice` with an install hint if optional release discovery is unavailable.
 
 ## Sources and disk layout
 

@@ -392,13 +392,15 @@ class OperationTasks:
 
 async def _observe(
     pump: ProgressPump, tasks: OperationTasks, task: asyncio.Task[Any], *, abandonable: bool,
+    cancel_on_disconnect: threading.Event | None = None,
 ) -> AsyncGenerator[str, None]:
     """The SSE body over ``pump``; an abandoned stream withdraws a still-queued job.
 
     Without a receipt, the stream is the job's only observer: a client that
     leaves while the job waits for the lock cancels it, so the job never
-    writes artifacts nobody asked to keep.  Once the job has started — or
-    when a receipt can report the outcome — it runs to completion.
+    writes artifacts nobody asked to keep. A stateless experiment can also
+    opt in to a cooperative stop once started. A receipted job always runs
+    to completion, as do artifact writers once started.
     """
     frames = pump.frames()
     try:
@@ -408,6 +410,8 @@ async def _observe(
         await frames.aclose()
         if abandonable and tasks.queued(task):
             task.cancel()
+        elif abandonable and not task.done() and cancel_on_disconnect is not None:
+            cancel_on_disconnect.set()
 
 
 async def run_operation(
@@ -416,6 +420,7 @@ async def run_operation(
     *,
     failure: str,
     progress_key: str | None = None,
+    cancel_on_disconnect: threading.Event | None = None,
 ) -> Any:
     """Run ``job`` under the session lock and answer as SSE or JSON.
 
@@ -427,7 +432,9 @@ async def run_operation(
     failure.  Either way the job runs in a server-owned task, so a client
     disconnect never releases the lock while the worker still writes, and
     shutdown joins it.  An SSE client without a receipt that leaves before
-    the job starts withdraws it (see :func:`_observe`).
+    the job starts withdraws it (see :func:`_observe`). For read-only work
+    ``cancel_on_disconnect`` can additionally signal a started worker. The
+    task still owns the session lock for that worker's entire lifetime.
     """
     app = request.app
     streaming = "text/event-stream" in request.headers.get("accept", "")
@@ -482,7 +489,8 @@ async def run_operation(
     tasks.add(task, started=False)
     if streaming:
         return ClosingStreamingResponse(
-            _observe(pump, tasks, task, abandonable=not request_id), media_type="text/event-stream",
+            _observe(pump, tasks, task, abandonable=not request_id, cancel_on_disconnect=cancel_on_disconnect),
+            media_type="text/event-stream",
         )
     ok, outcome = await finish_worker(task)
     if not ok:

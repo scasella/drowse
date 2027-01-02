@@ -1,20 +1,20 @@
-"""``drowse experiment <verb>`` — repeatable research runs: an alpha-grid
-fan, transcript replay, and the behavior-manifold naturalness eval."""
+"""``drowse experiment <verb>`` — repeatable research runs and offline reports."""
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 from pathlib import Path
 from typing import Any
 
 from drowse.cli.context import (
-    CliError, check_steering, effective_config, emit_json, existing_template, open_session, progress,
+    CliError, check_steering, effective_config, emit_json, existing_template, open_session, progress, user_errors,
 )
 from drowse.cli.verbs.witness import XRAY
 from drowse.cli.spec import (
-    CONFIG, INJECTION, JSON, MODEL, MODEL_LOAD, PROBES, STEER, TOP_K_ALTS, Verb,
+    BACKEND, CONFIG, INJECTION, JSON, MODEL, MODEL_LOAD, PROBES, STEER, TOP_K_ALTS, Verb,
     OneOf, arg, positive_int,
 )
 
@@ -155,6 +155,169 @@ def _check_selector(selector: str) -> None:
     check_steering(f"1 {selector}")
 
 
+def _study_input(path: str) -> dict[str, Any]:
+    """Read either a standalone spec or the spec from a downloaded report."""
+    payload = _read_spec(path)
+    if isinstance(payload, dict) and "spec" in payload:
+        if payload.get("format_version") != 1:
+            raise CliError("Expected a version 1 experiment report.")
+        payload = payload["spec"]
+    if not isinstance(payload, dict):
+        raise CliError("Expected an experiment specification as a JSON object.")
+    return payload
+
+
+def _check_study_outputs(args: argparse.Namespace, source: str | None) -> None:
+    names = (source, getattr(args, "output", None), args.html, getattr(args, "blind_html", None))
+    paths = [Path(name).resolve() for name in names if name]
+    if len(paths) != len(set(paths)):
+        raise CliError("Choose different files for the input and each JSON, HTML and blind review output.")
+
+
+def _write_html(args: argparse.Namespace, report: Any) -> None:
+    blind_html = getattr(args, "blind_html", None)
+    if args.html or blind_html:
+        from drowse.base.atomic import write_bytes_atomic
+        from drowse.web.report import render_study_html
+
+        # Validate both variants before publishing either one.
+        outputs = [(Path(name), render_study_html(report, blind=blind).encode("utf-8"))
+                   for name, blind in ((args.html, False), (blind_html, True)) if name]
+        with user_errors(OSError):
+            for path, data in outputs:
+                write_bytes_atomic(path, data)
+
+
+def _study_output(args: argparse.Namespace, report: Any) -> None:
+    _write_html(args, report)
+    if not args.output and not args.json_output:
+        return
+    payload = report.model_dump(mode="json")
+    if args.output:
+        from drowse.base.atomic import write_json_atomic
+
+        with user_errors(OSError):
+            write_json_atomic(Path(args.output), payload)
+    if args.json_output:
+        emit_json(payload)
+
+
+def _invalid_study(exc: Any) -> CliError:
+    error = exc.errors(include_input=False)[0]
+    field = ".".join(map(str, error["loc"])) or "experiment"
+    return CliError(f"{field}: {error['msg']}")
+
+
+def run_report(args: argparse.Namespace) -> None:
+    """Rebuild the offline viewer from saved measurements without running inference."""
+    from pydantic import ValidationError
+    from drowse.verify import CalibrationReport, ComparisonReport
+
+    if not (args.html or args.blind_html):
+        raise CliError("Choose --html FILE, --blind-html FILE, or both.")
+    _check_study_outputs(args, args.report_json)
+    payload = _read_spec(args.report_json)
+    if not isinstance(payload, dict) or type(payload.get("format_version")) is not int or payload["format_version"] != 1:
+        raise CliError("Expected a complete version 1 report. Save the results with -o or Save JSON.")
+    if ("replies" in payload) == ("candidates" in payload):
+        raise CliError("Expected a reply comparison or calibration report.")
+    kind = ComparisonReport if "replies" in payload else CalibrationReport
+    try:
+        report = kind.model_validate(payload, strict=True)
+    except ValidationError as exc:
+        raise _invalid_study(exc) from exc
+    _write_html(args, report)
+    for name in (args.html, args.blind_html):
+        if name:
+            print(name)
+
+
+def run_compare(args: argparse.Namespace) -> None:
+    from pydantic import ValidationError
+    from drowse.verify import CompareSpec, compare_replies
+
+    if (args.spec is None) == (args.prompt is None):
+        raise CliError("Supply a prompt or --spec FILE.")
+    _check_study_outputs(args, args.spec)
+    payload = _study_input(args.spec) if args.spec else {"prompt": args.prompt}
+    for name in ("instruction", "raw", "seed", "temperature", "max_tokens", "trace"):
+        value = getattr(args, name)
+        if value is not None:
+            payload[name] = value
+    if args.steer is not None:
+        payload["steering"] = args.steer
+    try:
+        spec = CompareSpec.model_validate(payload)
+    except ValidationError as exc:
+        raise _invalid_study(exc) from exc
+    check_steering(spec.steering)
+    effective_config(args, default_max_tokens=spec.max_tokens)
+    with open_session(args, roster=bool(args.probes)) as session:
+        report = compare_replies(session, spec, on_progress=progress)
+    _study_output(args, report)
+    if not args.json_output:
+        for i, reply in enumerate(report.replies):
+            flips = sum(row.top_ids[0] != row.top_ids[i] for row in reply.tokens)
+            print(f"{reply.condition}  {len(reply.tokens)} tokens  {reply.zone}  "
+                  f"mean KL {reply.mean_kl:.4f}  {flips} changed top predictions")
+            print(reply.text, end="\n\n")
+        if report.effects:
+            from drowse.model.layers import format_layer_indices
+
+            print("Effect of each group on steered tokens (full recipe minus recipe without group)")
+            rows = report.replies[1].tokens
+            for effect in report.effects:
+                shifts = [math.exp(r.observed.logprobs[1]) - math.exp(lp)
+                          for r, lp in zip(rows, effect.without_logprobs, strict=True)]
+                peak = max(range(len(rows)), key=lambda i: abs(shifts[i]))
+                flipped = sum(row.top_ids[1] != top for row, top in zip(rows, effect.without_top_ids, strict=True))
+                print(f"L{format_layer_indices(effect.layers)}  largest change {shifts[peak] * 100:+.2f} pp  "
+                      f"token {peak + 1} {rows[peak].observed.text!r}  changed top predictions {flipped}/{len(rows)}")
+
+
+def run_calibrate(args: argparse.Namespace) -> None:
+    from pydantic import ValidationError
+    from drowse.verify import CalibrationSpec, calibrate_steering
+
+    _check_study_outputs(args, args.spec_json)
+    try:
+        payload = _study_input(args.spec_json) if args.spec_json else CalibrationSpec.example().model_dump()
+        if args.min_advantage is not None:
+            payload["min_advantage"] = args.min_advantage
+        spec = CalibrationSpec.model_validate(payload)
+    except ValidationError as exc:
+        raise _invalid_study(exc) from exc
+    _check_selector(spec.selector)
+    effective_config(args)
+    with open_session(args, roster=bool(args.probes)) as session:
+        report = calibrate_steering(session, spec, on_progress=progress)
+    _study_output(args, report)
+    if not args.json_output:
+        print("strength   layers     mean gain   worst drop    lost controls    vs prompt")
+        for i, row in enumerate(report.candidates):
+            tune = row.tune
+            margin = f"{tune.advantage * 100:+.1f} pp" if tune.advantage is not None else "—"
+            print(f"{row.alpha:8g}   {row.band:9}  {tune.gain * 100:>+6.1f} pp   {tune.worst_drop * 100:>6.1f} pp    "
+                  f"{tune.regressions:>6}          {margin:>8}{'  selected' if i == report.selected else ''}")
+        if report.selected is None:
+            print("No setting passed all checks. Held-out prompts were left unused.")
+        elif report.holdout is not None:
+            print(f"Held-out check {report.outcome}  {report.candidates[report.selected].steering}")
+            print(f"Mean gain {report.holdout.gain * 100:+.1f} pp  worst drop {report.holdout.worst_drop * 100:.1f} pp  "
+                  f"lost controls {report.holdout.regressions}")
+            if report.holdout.advantage is not None:
+                print(f"Steering vs instruction {report.holdout.advantage * 100:+.1f} pp")
+            if report.holdout.baseline_misses:
+                print(f"Baseline already missed or tied {report.holdout.baseline_misses} "
+                      f"of {report.holdout.controls} controls.")
+        for label, metrics in (("tune", report.prompted_tune), ("held out", report.prompted_holdout)):
+            if metrics:
+                print(f"Instruction ({label})  mean gain {metrics.gain * 100:+.1f} pp  "
+                      f"worst drop {metrics.worst_drop * 100:.1f} pp  lost controls {metrics.regressions}")
+    if args.check and report.outcome != "passed":
+        raise CliError("No steering recipe passed the held-out check.", exit_code=1)
+
+
 def run_envelope(args: argparse.Namespace) -> None:
     from drowse.cli.alpha_grid import parse_alpha_list
     from drowse.verify import evaluate_stability_envelope
@@ -174,28 +337,92 @@ def run_envelope(args: argparse.Namespace) -> None:
     print(f"Safe through {scan.safe_max_alpha}, caution through {scan.caution_max_alpha}, collapse at {scan.collapse_alpha}")
 
 
-def run_null_test(args: argparse.Namespace) -> None:
-    from drowse.verify import PromptMarginScorer, TemplateChoiceScorer, run_null_arena
+def _choice_scorer(args: argparse.Namespace) -> Any:
+    from drowse.verify import PromptMarginScorer, TemplateChoiceScorer
 
     if args.template is not None:
-        scorer = TemplateChoiceScorer(existing_template(args.template), args.value)
-    elif args.prompts and args.value is None:
+        return TemplateChoiceScorer(existing_template(args.template), args.value)
+    if args.prompts and args.value is None:
         payload = _read_spec(args.prompts)
         if not isinstance(payload, dict) or set(payload) != {"prompts", "positive", "negative"}:
             raise CliError("expected a JSON object with prompts, positive and negative")
-        scorer = PromptMarginScorer(**payload)
-    else:
-        raise CliError("choose --template NAME [--value TEXT] or --prompts FILE")
+        return PromptMarginScorer(**payload)
+    raise CliError("choose --template NAME [--value TEXT] or --prompts FILE")
+
+
+def run_null_test(args: argparse.Namespace) -> None:
+    from drowse.verify import Trial, family_of, load_trials, run_null_arena
+
+    scorer = _choice_scorer(args)
     effective_config(args)
     _check_selector(args.selector)
+    trials: list[Trial] = []
     with open_session(args) as session:
         result = run_null_arena(session, args.selector, scorer=scorer, n_nulls=args.n_nulls,
-                                seed=args.seed, alpha=args.alpha)
+                                seed=args.seed, alpha=args.alpha, on_trial=trials.append)
+        family = family_of(trials[0], load_trials(session.model_id))
     if args.json_output:
-        emit_json(result.to_dict())
+        emit_json({**result.to_dict(), "family": family.to_dict()})
         return
     print(f"{result.verdict}  p={result.p_value:.5g}  target Δ={result.target_delta:.5g}  "
           f"null mean={result.null_mean:.5g}  p95={result.null_p95:.5g}  max={result.null_max:.5g}")
+    if family.size > 1:
+        print(f"{family.size} recorded tests share this target or metric. Corrected p={family.adjusted_p:.5g}, "
+              f"{'still significant' if family.survives else 'not significant'} at {family.level:g}.")
+        if not family.survives and args.n_nulls < family.nulls_needed:
+            print(f"With this many tests, --n-nulls {family.nulls_needed} is the fewest that could pass on its own.")
+
+
+def run_trials(args: argparse.Namespace) -> None:
+    from drowse.verify import family_of, load_trials
+
+    trials = load_trials(args.model)
+    rows = [(t, family_of(t, trials)) for t in trials]
+    if args.json_output:
+        emit_json({"model": args.model, "trials": [{**dataclasses.asdict(t), "family": f.to_dict()} for t, f in rows]})
+        return
+    if not rows:
+        print(f"No null tests recorded for {args.model}.")
+        return
+    width = max(len("target"), *(len(t.selector) for t, _ in rows))
+    print(f"{'target':{width}}  alpha  seed  nulls       p  corrected  tests  significant")
+    for t, f in rows:
+        print(f"{t.selector:{width}}  {t.alpha:>5g}  {t.seed:>4}  {t.n_nulls:>5}  {t.p_value:>6.4f}  "
+              f"{f.adjusted_p:>9.4f}  {f.size:>5}  {'yes' if f.survives else 'no'}")
+
+
+_RIVAL_MEANING = {
+    "SPECIFIC": "No other concept reaches half this lift.",
+    "ENTANGLED": "Other concepts move this score too, but the part unique to this one still leads two to one.",
+    "NONSPECIFIC": "This score does not separate the concept from unrelated ones.",
+    "NO_LIFT": "The direction does not raise this score.",
+}
+
+
+def run_rivals(args: argparse.Namespace) -> None:
+    from drowse.verify import run_rivals as compare
+
+    scorer = _choice_scorer(args)
+    effective_config(args)
+    _check_selector(args.selector)
+    with open_session(args) as session:
+        report = compare(session, args.selector, scorer=scorer, alpha=args.alpha, against=args.against)
+    if args.json_output:
+        emit_json(report.to_dict())
+        return
+
+    def cell(value: float | None) -> str:
+        return f"{value:>+9.3f}" if value is not None else f"{'—':>9}"
+
+    print(f"{report.verdict}  {_RIVAL_MEANING[report.verdict]}")
+    if report.lift > 0:
+        print(f"{len(report.matching)} of {len(report.rivals)} rivals reach half the target's lift.")
+    print(f"{'change in ' + report.metric:36}  cosine  as fitted   isolated")
+    print(f"{report.selector:36}  {'':6}  {cell(report.lift)}  {cell(report.isolated_lift)}")
+    for r in report.rivals:
+        print(f"  {'+-'[r.pole < 0]} {r.selector:32}  {r.cosine * r.pole:>+6.2f}  {cell(r.lift)}  {cell(r.isolated_lift)}")
+    for name, reason in report.skipped.items():
+        progress(f"Skipped {name}: {reason}")
 
 
 def run_counterbalanced(args: argparse.Namespace) -> None:
@@ -260,12 +487,51 @@ def run_reflex(args: argparse.Namespace) -> None:
 
 
 _MAX_TOKENS = "--max-tokens"
+_HTML = arg("--html", metavar="FILE", help="Write a self-contained interactive HTML report")
+_BLIND = arg("--blind-html", metavar="FILE", help="Write a blind review with shuffled, unlabeled replies")
 
 GROUP = Verb(
     "experiment", "Run and replay experiment trees",
     description="Repeatable research runs.",
     verbs=(
         XRAY,
+        Verb(
+            "compare", "Compare base, steered and prompted replies on identical answer prefixes",
+            run=run_compare,
+            args=(
+                MODEL, arg("prompt", nargs="?", help="Standalone prompt (or use --spec)"),
+                arg("--spec", metavar="FILE", help="Comparison spec or exported report JSON"),
+                STEER, arg("--instruction", help="Additional instruction for the prompt-only control"),
+                arg("--trace", choices=("off", "bands", "layers"),
+                    help="Replay the steered reply omitting one depth band or layer at a time (default off)"),
+                arg("--raw", action="store_true", default=None, help="Continue raw text without a chat template"),
+                arg("--seed", type=int), arg("--temperature", type=float, help="Default: greedy"),
+                arg(_MAX_TOKENS, type=positive_int, help="Tokens per reply (1 to 128, default 96)"),
+                arg("-o", "--output", help="Save the full JSON report, including per-token odds"),
+                _HTML, _BLIND,
+                PROBES.but(help="Fit and attach probe categories first (default: none)"),
+                MODEL_LOAD, BACKEND, JSON, INJECTION, CONFIG,
+            ),
+        ),
+        Verb(
+            "calibrate", "Choose a strength and layer range, then test on held-out prompts",
+            run=run_calibrate,
+            args=(
+                MODEL, arg("spec_json", nargs="?", help="Calibration spec or report JSON (default: bundled email greetings)"),
+                arg("--check", action="store_true", help="Exit 1 unless the held-out check passes"),
+                arg("--min-advantage", type=float, metavar="DELTA",
+                    help="Require steering to beat the instruction by DELTA in both splits (0.02 = 2 points)"),
+                arg("-o", "--output", help="Save all settings and per-example measurements as JSON"),
+                _HTML,
+                PROBES.but(help="Fit and attach probe categories first (default: none)"),
+                MODEL_LOAD, BACKEND, JSON, INJECTION, CONFIG,
+            ),
+        ),
+        Verb(
+            "report", "Turn a saved comparison or calibration into HTML without loading a model",
+            run=run_report,
+            args=(arg("report_json", help="Full result JSON from the dashboard, CLI or API"), _HTML, _BLIND),
+        ),
         Verb("backfill", "Replay a probe on a saved Loom path", run=run_backfill,
              args=(MODEL, arg("selector"), arg("tree"), arg("--leaf"), arg("--max-nodes", type=positive_int, default=8),
                    arg("-o", "--output", required=True), MODEL_LOAD, JSON, CONFIG)),
@@ -296,6 +562,18 @@ GROUP = Verb(
                 arg("--seed", type=int, default=0), MODEL_LOAD, JSON, INJECTION, CONFIG,
             ),
         ),
+        Verb(
+            "rivals", "Compare a direction against other fitted concepts at the same dose", run=run_rivals,
+            args=(
+                MODEL, arg("selector"),
+                OneOf((arg("--template", metavar="NAME"), arg("--prompts", metavar="FILE",
+                       help="JSON object with prompts (array), positive and negative completions"))),
+                arg("--value", help="Template value to score (default first)"),
+                arg("--against", nargs="+", metavar="CONCEPT", help="Rivals to use (default: every fitted concept)"),
+                arg("--alpha", type=float, default=.25), MODEL_LOAD, JSON, INJECTION, CONFIG,
+            ),
+        ),
+        Verb("trials", "List every recorded null test with its corrected p-value", run=run_trials, args=(MODEL, JSON)),
         Verb(
             "counterbalanced", "Test recall and conflicting rule choices", run=run_counterbalanced,
             args=(

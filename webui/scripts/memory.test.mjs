@@ -27,7 +27,7 @@ try {
   });
   const html = render(MemoryRoom).body;
   for (const text of ["Cold replay parity", "Run transplant", "Cue token ID", "Attach sidecar",
-    "RegisterLoRA v4.1 checkpoint (.safetensors)", "Load checkpoint path", "Untrained prototype"]) assert.ok(html.includes(text));
+    "Open state or RegisterLoRA v4.1 checkpoint (.safetensors)", "Open server file", "Untrained prototype"]) assert.ok(html.includes(text));
   const source = await readFile(new URL("../src/panels/rooms/MemoryRoom.svelte", import.meta.url), "utf8");
   for (const text of ["Save state", "Import state (.safetensors)", "Detach sidecar", "bank.head_occupancies",
     "bank.checkpoint_sha256", "bank.n_chunks", "bank.slot_norms"]) assert.ok(source.includes(text));
